@@ -108,18 +108,15 @@ class WindowsGuestOps:
         :param taskName:    Name for the scheduled task.
         :param args:        PowerShell arguments.
         :return:            CmdRes from task creation.
-        :raises RuntimeError: If task creation or start fails.
         '''
         logs.info(f'Creating scheduled task: {taskName}, args: {args}')
         result = self.vm.ssh.RunPowerShell(
                 f'$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date); '
                 f'$action = New-ScheduledTaskAction -Execute "powershell.exe" '
-                f'-Argument "-NoProfile -File {scriptPath} {args}"; '
-                f'Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force; '
-                f'Start-ScheduledTask -TaskName "{taskName}"'
+                f'-Argument "-NoProfile -File `"{scriptPath}`" {args}"; '
+                f'Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force -ErrorAction Stop; '
+                f'Start-ScheduledTask -TaskName "{taskName}" -ErrorAction Stop'
         )
-        #if not result.success:
-        #    raise RuntimeError(f'Failed to trigger scheduled task {taskName}: {result.stderr}')
         return result
 
     def GetPid(self, procName: str) -> str:
@@ -348,7 +345,7 @@ class WindowsGuestOps:
                 result = self.vm.ssh.RunPowerShell(
                     f'Test-Path -Path "{resolvedFilePath}" -PathType Leaf'
                 )
-                if result.success and result.stdout.strip().lower() != 'true':
+                if not result.success or result.stdout.strip().lower() != 'true':
                     logs.error(f'File verification failed: {resolvedFilePath}')
                     return False
 
