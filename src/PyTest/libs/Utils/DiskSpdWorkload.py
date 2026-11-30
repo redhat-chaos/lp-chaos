@@ -126,13 +126,16 @@ class DiskSpdWorkload:
             return False, "Trigger script upload failed"
 
         taskArgs = f'{self.cfg.taskArgs} -DiskSpdExePath `"{exePath}`"'
-
         result = self.winVM.RegisterAndStartTask(
             taskName=self.cfg.taskName, 
             scriptPath=diskspdVMScript,
             args=taskArgs
         )
-        return result.success, result.stderr if not result.success else ''
+        if not result.success:
+            return False, (result.stderr or '').strip() or 'Scheduler command failed'
+        if (result.stdout or '').strip() != 'task-start-accepted':
+            return False, f'Unexpected scheduler output: {result.stdout!r}'
+        return True, ''
 
     def StopDiskSpd(self) -> bool:
         '''Get the parent Id of diskspd proces and kill the process tree.'''
