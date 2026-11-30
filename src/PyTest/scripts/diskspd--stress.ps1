@@ -1,6 +1,7 @@
 # DiskSpd Stress Test Script - Parameterized with Tiered Path Strategy
 param(
-    [string]$DiskSpdExePath = "",                # Auto-detect or override
+    [Parameter(Mandatory=$true)]
+    [string]$DiskSpdExePath,                     # Path to diskspd.exe (required)
     [string]$TestBaseDir = "",                   # Auto-detect (HOMEDRIVE -> TEMP)
     [int]$Threads = 8,                           # Number of threads
     [int]$OutstandingIOs = 64,                   # Outstanding I/O operations
@@ -14,13 +15,8 @@ param(
     [switch]$Continuous = $false                 # Run continuously until stopped (Ctrl+C)
 )
 
-# --- RESOLVE DiskSpd PATH ---
-if ([string]::IsNullOrEmpty($DiskSpdExePath)) {
-    $DiskSpdExePath =  "$env:HOMEDRIVE\DiskSpd\amd64\diskspd.exe"
-}
-
-# Validate DiskSpd exists
-if ([string]::IsNullOrEmpty($DiskSpdExePath) -or -not (Test-Path $DiskSpdExePath)) {
+# --- VALIDATE DiskSpd PATH ---
+if (-not (Test-Path $DiskSpdExePath)) {
     Write-Host "Error: DiskSpd.exe not found at: $DiskSpdExePath" -ForegroundColor Red
     Write-Host "Expected path: $DiskSpdExePath" -ForegroundColor Yellow
     Write-Host "Download from: https://github.com/microsoft/diskspd/releases" -ForegroundColor Cyan

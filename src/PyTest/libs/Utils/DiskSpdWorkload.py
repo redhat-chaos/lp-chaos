@@ -51,7 +51,7 @@ class DiskSpdWorkload:
             **(fxtCfg.testPars.get('WinStress', {}) or {})
         )
 
-    def EnsureDiskSpdInstalled(self) -> bool:
+    def EnsureDiskSpdInstalled(self) -> str | None:
         '''
         Download and extract DiskSpd, verifying successful installation.
 
@@ -70,7 +70,7 @@ class DiskSpdWorkload:
                 )
             if result.success and result.stdout.strip():
                 logs.info(f'DiskSpd executable already exists: {result.stdout.strip()}')
-                return True
+                return result.stdout.strip()
 
             logs.info('DiskSpd not found, downloading...')
             result = self.winVM.DownloadUtility(
@@ -79,14 +79,14 @@ class DiskSpdWorkload:
             )
             if not result:
                 logs.error('Failed to download DiskSpd')
-                return False
+                return None
 
             logs.info('Extracting DiskSpd...')
             archivePath = PureWindowsPath(diskspdDir) / diskspdArchive
             result = self.winVM.ExtractArchive(archivePath)
             if not result:
                 logs.error(f'Failed to extract DiskSpd')
-                return False
+                return None
 
             logs.info('Verifying DiskSpd executable...')
             result = self.vm.ssh.RunPowerShell(
@@ -95,27 +95,28 @@ class DiskSpdWorkload:
             )
             if not result.success :
                 logs.error(f'DiskSpd verification failed: executable not found at {diskspdDir}')
-                return False
+                return None
             exePath = result.stdout.strip()
             result = self.vm.ssh.RunPowerShell(
                 f'Test-Path -Path "{exePath}" -PathType Leaf'
             )
             if not result.success or result.stdout.strip().lower() == 'false':
                 logs.error(f'DiskSpd verification failed: executable not found at {diskspdDir}')
-                return False
+                return None
             logs.info('DiskSpd successfully downloaded and verified')
-            return True
+            return exePath
         except Exception as error:
             logs.error(f'Unexpected error downloading DiskSpd: {error}')
-            return False
+            return None
 
     def StartDiskSpd(self, localScriptPath: Path) -> tuple[bool, str]:
         '''Create and start a scheduled task for DiskSpd.'''
-        if not self.EnsureDiskSpdInstalled():
+        exePath = self.EnsureDiskSpdInstalled()
+        if not exePath:
             return False, "Download Failed"
         diskspdVMScript = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{self.cfg.diskspdScript}", isFile=True)
         if not diskspdVMScript:
-            return False, "Not able to esnure diskspd script path"
+            return False, "Not able to ensure diskspd script path"
         logs.info(f'Ensured diskspd script path:{diskspdVMScript}')
         if not self.winVM.SendFile(
             sourceFilePath=localScriptPath,
@@ -124,13 +125,15 @@ class DiskSpdWorkload:
         ):
             return False, "Trigger script upload failed"
 
+        taskArgs = f'{self.cfg.taskArgs} -DiskSpdExePath `"{exePath}`"'
+
         result = self.winVM.RegisterAndStartTask(
             taskName=self.cfg.taskName, 
-            diskspdScript=diskspdVMScript,
-            args=self.cfg.taskArgs
+            scriptPath=diskspdVMScript,
+            args=taskArgs
         )
         return result.success, result.stderr if not result.success else ''
-        
+
     def StopDiskSpd(self) -> bool:
         '''Get the parent Id of diskspd proces and kill the process tree.'''
         if not self.winVM.IsProcRunning(procName=self.cfg.diskspdExe):
@@ -145,7 +148,7 @@ class DiskSpdWorkload:
         return self.winVM.DeleteTask(taskName=self.cfg.taskName)
 
     @contextmanager
-    def RunDiskSpd(self, localScriptPath: Path) -> Generator[DiskSpdWorkload]:
+    def RunDiskSpd(self, localScriptPath: Path) -> Generator['DiskSpdWorkload', None, None]:
         '''
         Context manager for DiskSpd lifecycle.
 
