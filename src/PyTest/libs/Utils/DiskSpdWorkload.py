@@ -9,13 +9,12 @@ from typing import Generator
 from libs.OpenShift.LP.Virt.VM.VM import VM
 from libs.OpenShift.OCP.CLI.OC import OCcli
 from libs.OpenShift.LP.Virt.CLI.VirtCtl import VirtCtlCLI
-from libs.Utils.CmdExec import CmdRes
 from libs.CustomTypes import NamedDict
-from libs.Utils.WinOps import WinOps
+from libs.Utils.WindowsGuestOps import WindowsGuestOps
 
 logs = logging.getLogger(__name__)
 
-class WinStress:
+class DiskSpdWorkload:
     '''Windows VM stress testing via scheduled tasks and process monitoring.'''
 
     def __init__(
@@ -23,7 +22,7 @@ class WinStress:
         name: str, 
         ns: str, 
         oc: OCcli, 
-        vc: VirtCtlCLI, 
+        virtCtl: VirtCtlCLI, 
         fxtCfg: NamedDict,
         sshKeyPath: str | None = None,
     ) -> None:
@@ -44,15 +43,15 @@ class WinStress:
             name=name,
             ns=ns,
             oc=oc,
-            virtCtl=vc,
+            virtCtl=virtCtl,
             **(fxtCfg.fxtInf.gstCfg.usrCrd + {'sshKey': sshKeyPath}),
         )
-        self.winVM = WinOps(self.vm)
+        self.winVM = WindowsGuestOps(self.vm)
         self.cfg = NamedDict(
             **(fxtCfg.testPars.get('WinStress', {}) or {})
         )
 
-    def DownloadDiskspd(self) -> bool:
+    def EnsureDiskSpdInstalled(self) -> bool:
         '''
         Download and extract DiskSpd, verifying successful installation.
 
@@ -86,7 +85,7 @@ class WinStress:
             archivePath = PureWindowsPath(diskspdDir) / diskspdArchive
             result = self.winVM.ExtractArchive(archivePath)
             if not result:
-                logs.error(f'Failed to extract DiskSpd: {result.stderr}')
+                logs.error(f'Failed to extract DiskSpd')
                 return False
 
             logs.info('Verifying DiskSpd executable...')
@@ -110,30 +109,29 @@ class WinStress:
             logs.error(f'Unexpected error downloading DiskSpd: {error}')
             return False
 
-    def TriggerDiskspdScheduledTask(self, request) -> tuple[bool, str]:
+    def StartDiskSpd(self, localScriptPath: Path) -> tuple[bool, str]:
         '''Create and start a scheduled task for DiskSpd.'''
-        if not self.DownloadDiskspd():
+        if not self.EnsureDiskSpdInstalled():
             return False, "Download Failed"
-        diskspdScript = (request.config.rootpath / 'scripts' / self.cfg.diskspdScript).resolve()
         diskspdVMScript = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{self.cfg.diskspdScript}", isFile=True)
         if not diskspdVMScript:
             return False, "Not able to esnure diskspd script path"
         logs.info(f'Ensured diskspd script path:{diskspdVMScript}')
         if not self.winVM.SendFile(
-            sourceFilePath=diskspdScript,
+            sourceFilePath=localScriptPath,
             destFilePath=diskspdVMScript,
             verify=True
         ):
             return False, "Trigger script upload failed"
 
-        result = self.winVM.ScheduledTaskTrigger(
+        result = self.winVM.RegisterAndStartTask(
             taskName=self.cfg.taskName, 
             diskspdScript=diskspdVMScript,
             args=self.cfg.taskArgs
         )
         return result.success, result.stderr if not result.success else ''
         
-    def KillDiskspd(self) -> bool:
+    def StopDiskSpd(self) -> bool:
         '''Get the parent Id of diskspd proces and kill the process tree.'''
         if not self.winVM.IsProcRunning(procName=self.cfg.diskspdExe):
             logs.error(f'Process diskspd is not found running')
@@ -147,18 +145,18 @@ class WinStress:
         return self.winVM.DeleteTask(taskName=self.cfg.taskName)
 
     @contextmanager
-    def DiskSpdContext(self) -> Generator[WinStress, None, None]:
+    def RunDiskSpd(self, localScriptPath: Path) -> Generator[DiskSpdWorkload]:
         '''
         Context manager for DiskSpd lifecycle.
 
         Automatically triggers DiskSpd and cleans up on exit.
 
-        :param timeout_seconds: How long to run DiskSpd before cleanup.
+        :param localScriptPath: Script path for the task.
         :yield: Self for use in with block.
         :raises RuntimeError: If DiskSpd trigger fails.
         '''
         try:
-            success, errorMsg = self.TriggerDiskspdScheduledTask()
+            success, errorMsg = self.StartDiskSpd(localScriptPath)
             if not success:
                 raise RuntimeError(f'Failed to trigger DiskSpd: {errorMsg}')
 
@@ -166,28 +164,12 @@ class WinStress:
             yield self
 
         finally:
-            logs.info('Starting DiskSpd cleanup...')
-            cleanupErrors = []
-
-        try:
-            if self.KillDiskspd():
-                logs.info('DiskSpd process killed successfully')
-            else:
-                logs.warning('Failed to kill DiskSpd process')
-                cleanupErrors.append('Kill process failed')
-        except Exception as error:
-            logs.error(f'Error killing DiskSpd: {error}')
-            cleanupErrors.append(str(error))
-
-        try:
-            if self.DeleteDiskSpdTask():
-                logs.info('DiskSpd task deleted successfully')
-            else:
-                logs.warning('Failed to delete DiskSpd task')
-                cleanupErrors.append('Delete task failed')
-        except Exception as error:
-            logs.error(f'Error deleting task: {error}')
-            cleanupErrors.append(str(error))
-
-        if cleanupErrors:
-            logs.warning(f'Cleanup completed with errors: {cleanupErrors}')
+            for operation, cleanup in (
+                ('stop DiskSpd', self.StopDiskSpd),
+                ('delete DiskSpd task', self.DeleteDiskSpdTask),
+            ):
+                try:
+                    if not cleanup():
+                        logs.warning('DiskSpd cleanup could not %s', operation)
+                except Exception:
+                    logs.exception('DiskSpd cleanup failed to %s', operation)

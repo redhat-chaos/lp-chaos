@@ -8,7 +8,7 @@ from libs.Utils.CmdExec import CmdRes
 
 logs = logging.getLogger(__name__)
 
-class WinOps:
+class WindowsGuestOps:
     '''Windows VM operations: file management, process monitoring, scheduled tasks.'''
     
     def __init__(self, vm: VM) -> None:
@@ -101,7 +101,7 @@ class WinOps:
             logs.error(f'Unexpected error during extraction: {error}')
             return False
 
-    def ScheduledTaskTrigger(self, taskName: str, diskspdScript: str, args: str) -> CmdRes:
+    def RegisterAndStartTask(self, taskName: str, scriptPath: str, args: str) -> CmdRes:
         '''
         Create and immediately start a scheduled task.
 
@@ -114,12 +114,12 @@ class WinOps:
         result = self.vm.ssh.RunPowerShell(
                 f'$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date); '
                 f'$action = New-ScheduledTaskAction -Execute "powershell.exe" '
-                f'-Argument "-NoProfile -File {diskspdScript} {args}"; '
+                f'-Argument "-NoProfile -File {scriptPath} {args}"; '
                 f'Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force; '
                 f'Start-ScheduledTask -TaskName "{taskName}"'
         )
-        if not result.success:
-            raise RuntimeError(f'Failed to trigger scheduled task {taskName}: {result.stderr}')
+        #if not result.success:
+        #    raise RuntimeError(f'Failed to trigger scheduled task {taskName}: {result.stderr}')
         return result
 
     def GetPid(self, procName: str) -> str:
@@ -305,7 +305,7 @@ class WinOps:
             logs.error(f'Unexpected error resolving path: {error}')
             return None
 
-    def SendFile(self, sourceFilePath: str, destFilePath: str, verify: bool = True) -> bool:
+    def SendFile(self, sourceFilePath: Path, destFilePath: str, verify: bool = True) -> bool:
         '''
         Send file from host to VM destination folder.
 
@@ -314,11 +314,12 @@ class WinOps:
         :param verify:          Verify file exists on VM after transfer.
         :return:                True if transfer successful; False otherwise.
         '''
-        import os
-        from pathlib import Path
+        #import os
+        #from pathlib import Path
         try:
             # Expand and validate source file
-            sourcePath = Path(os.path.expanduser(sourceFilePath)).resolve()
+            #sourcePath = Path(os.path.expanduser(sourceFilePath)).resolve()
+            sourcePath = sourceFilePath.expanduser().resolve()
             if not sourcePath.is_file():
                 logs.error(f'Source file not found: {sourcePath}')
                 return False
@@ -333,9 +334,9 @@ class WinOps:
 
             # Send file using VM's SSH connection
             logs.info(f'Transferring file to: {resolvedFilePath}')
-            result = self.vm.ssh.Send(str(sourcePath), resolvedFilePath)
+            result = self.vm.ssh.Send(sourcePath, resolvedFilePath)
 
-            if not result:
+            if not result.success:
                 logs.error(f'Failed to send file: {sourcePath.name}')
                 return False
 
@@ -347,7 +348,7 @@ class WinOps:
                 result = self.vm.ssh.RunPowerShell(
                     f'Test-Path -Path "{resolvedFilePath}" -PathType Leaf'
                 )
-                if not result.success or result.stdout.strip().lower() != 'true':
+                if result.success and result.stdout.strip().lower() != 'true':
                     logs.error(f'File verification failed: {resolvedFilePath}')
                     return False
 
@@ -355,13 +356,15 @@ class WinOps:
                 result = self.vm.ssh.RunPowerShell(
                     f'(Get-Item "{resolvedFilePath}").Length'
                 )
-                if result.success:
-                    remoteSize = int(result.stdout.strip())
-                    if remoteSize != fileSize:
-                        logs.error(
-                            f'File size mismatch: local={fileSize}, remote={remoteSize}'
-                        )
-                        return False
+                if not result.success:
+                    logs.error(f'File size verification failed: {resolvedFilePath}')
+                    return False
+                remoteSize = int(result.stdout.strip())
+                if remoteSize != fileSize:
+                    logs.error(
+                        f'File size mismatch: local={fileSize}, remote={remoteSize}'
+                    )
+                    return False
 
                 logs.info(f'File verified on VM: {resolvedFilePath}')
             return True
