@@ -111,12 +111,20 @@ class WindowsGuestOps:
         '''
         logs.info(f'Creating scheduled task: {taskName}, args: {args}')
         result = self.vm.ssh.RunPowerShell(
-                f'$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date); '
-                f'$action = New-ScheduledTaskAction -Execute "powershell.exe" '
-                f'-Argument "-NoProfile -File `"{scriptPath}`" {args}"; '
-                f'Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force -ErrorAction Stop; '
-                f'Start-ScheduledTask -TaskName "{taskName}" -ErrorAction Stop'
-        )
+                f'try {{ '
+                f'  $ErrorActionPreference = "Stop"; '
+                f'  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date); '
+                f'  $action = New-ScheduledTaskAction -Execute "powershell.exe" '
+                f'  -Argument "-NoProfile -File `"{scriptPath}`" {args}"; '
+                f'  Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force | Out-Null; '
+                f'  Start-ScheduledTask -TaskName "{taskName}"; '
+                f'  Write-Output "task-start-accepted"; '
+                f'  exit 0; '
+                f'}} catch {{ '
+                f'  [Console]::Error.WriteLine("Scheduledtask failed for {taskName}: $($_.Exception.Message)"); '
+                f'  exit 1;'
+                f'}}'
+            )
         return result
 
     def GetPid(self, procName: str) -> str:
