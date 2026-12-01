@@ -196,11 +196,12 @@ def test_RegisterAndStartTask_SendsExactCommandAndReturnsResult(
     args = '-Threads 8 -DiskSpdExePath `"C:\\DiskSpd\\amd64\\diskspd.exe`"'
     expected = (
         'try { '
+        '  $ErrorActionPreference = "Stop"; '
         '  $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date); '
         '  $action = New-ScheduledTaskAction -Execute "powershell.exe" '
         f'  -Argument "-NoProfile -File `"{scriptPath}`" {args}"; '
-        f'  Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force -ErrorAction Stop; '
-        f'  Start-ScheduledTask -TaskName "{taskName}" -ErrorAction Stop; '
+        f'  Register-ScheduledTask -TaskName "{taskName}" -Trigger $trigger -Action $action -Force | Out-Null; '
+        f'  Start-ScheduledTask -TaskName "{taskName}"; '
         '  Write-Output "task-start-accepted"; '
         '  exit 0; '
         '} catch { '
@@ -215,75 +216,6 @@ def test_RegisterAndStartTask_SendsExactCommandAndReturnsResult(
 
     assert (result is expectedResult)
     guestOps.vm.ssh.RunPowerShell.assert_called_once_with(expected)
-
-
-def test_GetPid_ReturnsStrippedProcessId(guestOps: GuestOpsContext) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('1234\n', '', 0, True)
-
-    assert (guestOps.guestOps.GetPid('diskspd.exe') == '1234')
-
-
-def test_GetPid_RaisesRuntimeErrorWhenCommandFails(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
-
-    with pytest.raises(RuntimeError, match='diskspd.exe process not found'):
-        guestOps.guestOps.GetPid('diskspd.exe')
-
-
-def test_GetPid_RaisesRuntimeErrorWhenStdoutEmpty(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
-
-    with pytest.raises(RuntimeError, match='diskspd.exe process not found'):
-        guestOps.guestOps.GetPid('diskspd.exe')
-
-
-def test_GetPpid_ReturnsStrippedParentProcessId(guestOps: GuestOpsContext) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('5678\n', '', 0, True)
-
-    assert (guestOps.guestOps.GetPpid('diskspd.exe') == '5678')
-
-
-def test_GetPpid_RaisesRuntimeErrorWhenCommandFails(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
-
-    with pytest.raises(RuntimeError, match='diskspd.exe process not found'):
-        guestOps.guestOps.GetPpid('diskspd.exe')
-
-
-def test_GetPpid_RaisesRuntimeErrorWhenStdoutEmpty(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
-
-    with pytest.raises(RuntimeError, match='diskspd.exe process not found'):
-        guestOps.guestOps.GetPpid('diskspd.exe')
-
-
-def test_KillPidTree_ReturnsTrueOnSuccess(guestOps: GuestOpsContext) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
-
-    assert (guestOps.guestOps.KillPidTree(1234) is True)
-    guestOps.vm.ssh.RunPowerShell.assert_called_once_with('taskkill /PID 1234 /T /F')
-
-
-def test_KillPidTree_ReturnsFalseWhenCommandFails(guestOps: GuestOpsContext) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
-
-    assert (guestOps.guestOps.KillPidTree(1234) is False)
-
-
-def test_KillPidTree_ReturnsFalseOnUnexpectedException(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
-
-    assert (guestOps.guestOps.KillPidTree(1234) is False)
 
 
 @pytest.mark.parametrize('cmdRes,expected', [
@@ -301,19 +233,19 @@ def test_TaskExists_ReflectsCommandOutcome(
     assert (guestOps.guestOps.TaskExists('DiskSpd') is expected)
 
 
-def test_DeleteTask_ReturnsTrueWhenTaskDoesNotExist(
+def test_StopAndUnregisterTask_ReturnsTrueWhenTaskDoesNotExist(
     guestOps: GuestOpsContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     taskExists = mock.Mock(return_value=False)
     monkeypatch.setattr(guestOps.guestOps, 'TaskExists', taskExists)
 
-    assert (guestOps.guestOps.DeleteTask('DiskSpd') is True)
+    assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is True)
     taskExists.assert_called_once_with('DiskSpd')
     guestOps.vm.ssh.RunPowerShell.assert_not_called()
 
 
-def test_DeleteTask_ReturnsFalseWhenDeleteCommandFails(
+def test_StopAndUnregisterTask_ReturnsFalseWhenDeleteCommandFails(
     guestOps: GuestOpsContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -321,11 +253,11 @@ def test_DeleteTask_ReturnsFalseWhenDeleteCommandFails(
     monkeypatch.setattr(guestOps.guestOps, 'TaskExists', taskExists)
     guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
 
-    assert (guestOps.guestOps.DeleteTask('DiskSpd') is False)
+    assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is False)
     taskExists.assert_called_once_with('DiskSpd')
 
 
-def test_DeleteTask_ReturnsFalseWhenTaskStillExistsAfterDeletion(
+def test_StopAndUnregisterTask_ReturnsFalseWhenTaskStillExistsAfterDeletion(
     guestOps: GuestOpsContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -333,11 +265,11 @@ def test_DeleteTask_ReturnsFalseWhenTaskStillExistsAfterDeletion(
     monkeypatch.setattr(guestOps.guestOps, 'TaskExists', taskExists)
     guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
 
-    assert (guestOps.guestOps.DeleteTask('DiskSpd') is False)
+    assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is False)
     assert (taskExists.call_count == 2)
 
 
-def test_DeleteTask_ReturnsTrueWhenSuccessfullyDeleted(
+def test_StopAndUnregisterTask_ReturnsTrueWhenSuccessfullyDeleted(
     guestOps: GuestOpsContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -345,8 +277,27 @@ def test_DeleteTask_ReturnsTrueWhenSuccessfullyDeleted(
     monkeypatch.setattr(guestOps.guestOps, 'TaskExists', taskExists)
     guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
 
-    assert (guestOps.guestOps.DeleteTask('DiskSpd') is True)
+    assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is True)
     assert (taskExists.call_count == 2)
+
+
+def test_StopProcess_ReturnsTrueOnSuccessUsingStem(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.StopProcess('diskspd.exe') is True)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'Stop-Process -Name "diskspd" -Force -ErrorAction SilentlyContinue; ',
+    )
+
+
+def test_StopProcess_ReturnsFalseWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.StopProcess('diskspd.exe') is False)
 
 
 def test_IsProcRunning_ReturnsTrueWhenProcessFoundUsingStem(

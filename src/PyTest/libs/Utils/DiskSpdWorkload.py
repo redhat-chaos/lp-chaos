@@ -1,4 +1,10 @@
-'''Windows VM Stress testing utilities.'''
+'''
+DiskSpd disk I/O stress workload for a Windows guest VM.
+
+Installs DiskSpd on the VM, uploads and runs its driver script as a
+scheduled task, and manages the workload's start/stop/cleanup lifecycle,
+built on top of `WindowsGuestOps`.
+'''
 import logging
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,7 +21,15 @@ from libs.Utils.WindowsGuestOps import WindowsGuestOps
 logs = logging.getLogger(__name__)
 
 class DiskSpdWorkload:
-    '''Windows VM stress testing via scheduled tasks and process monitoring.'''
+    '''
+    Manages the DiskSpd stress workload's install, run, and teardown on a VM.
+
+    Installs DiskSpd if missing, uploads its driver script, and starts it as
+    a scheduled task via `StartDiskSpd()`. `StopDiskSpd()` and
+    `DeleteDiskSpdTask()` stop the process and remove the scheduled task.
+    Prefer the `RunDiskSpd()` context manager, which runs these for you and
+    guarantees cleanup on exit.
+    '''
 
     def __init__(
         self, 
@@ -110,10 +124,23 @@ class DiskSpdWorkload:
             return None
 
     def StartDiskSpd(self, localScriptPath: Path) -> tuple[bool, str]:
-        '''Create and start a scheduled task for DiskSpd.'''
+        '''
+        Ensure DiskSpd is installed, upload the stress script, and start it
+        as a scheduled task.
+
+        :param localScriptPath: Local path to the DiskSpd PowerShell script to
+                                 upload and run on the VM.
+        :return:
+            A `(success, message)` tuple:
+              - success: True if the scheduled task was registered and
+                         started; False otherwise.
+              - message: Empty string on success, otherwise a description of
+                         the failure (install, upload, or scheduler error).
+        '''
         exePath = self.EnsureDiskSpdInstalled()
         if not exePath:
             return False, "Download Failed"
+
         diskspdVMScript = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{self.cfg.diskspdScript}", isFile=True)
         if not diskspdVMScript:
             return False, "Not able to ensure diskspd script path"
@@ -125,7 +152,9 @@ class DiskSpdWorkload:
         ):
             return False, "Trigger script upload failed"
 
-        taskArgs = f'{self.cfg.taskArgs} -DiskSpdExePath `"{exePath}`"'
+        taskArgs = f'-DiskSpdExePath `"{exePath}`"'
+        extraArgs = self.cfg.get('taskArgs')
+        taskArgs = f'{taskArgs} {extraArgs}' if extraArgs else taskArgs
         result = self.winVM.RegisterAndStartTask(
             taskName=self.cfg.taskName, 
             scriptPath=diskspdVMScript,
@@ -138,17 +167,24 @@ class DiskSpdWorkload:
         return True, ''
 
     def StopDiskSpd(self) -> bool:
-        '''Get the parent Id of diskspd proces and kill the process tree.'''
+        '''
+        Stop the running DiskSpd process, if any.
+
+        :return:    True if DiskSpd was running and was stopped; False if it
+                    was not running, or if stopping it failed.
+        '''
+        res = self.winVM.IsProcRunning(procName=self.cfg.diskspdExe)
+        logs.info(f'Result: {res}')
         if not self.winVM.IsProcRunning(procName=self.cfg.diskspdExe):
-            logs.error(f'Process diskspd is not found running')
+            logs.warning(f'Process diskspd is not found running')
             return False
-        ppid = self.winVM.GetPpid(procName=self.cfg.diskspdExe)
-        logs.info(f'DiskSpd PPID: {ppid}')
-        return self.winVM.KillPidTree(pid=ppid)
+        logs.info(f'Process diskspd is found running, stopping...')
+        result = self.winVM.StopProcess(procName=self.cfg.diskspdExe)
+        return result
         
     def DeleteDiskSpdTask(self) -> bool:
         '''Delete the DiskSpd scheduled task if it exists.'''
-        return self.winVM.DeleteTask(taskName=self.cfg.taskName)
+        return self.winVM.StopAndUnregisterTask(taskName=self.cfg.taskName)
 
     @contextmanager
     def RunDiskSpd(self, localScriptPath: Path) -> Generator['DiskSpdWorkload', None, None]:
@@ -171,8 +207,8 @@ class DiskSpdWorkload:
 
         finally:
             for operation, cleanup in (
-                ('stop DiskSpd', self.StopDiskSpd),
                 ('delete DiskSpd task', self.DeleteDiskSpdTask),
+                ('stop DiskSpd', self.StopDiskSpd),
             ):
                 try:
                     if not cleanup():
