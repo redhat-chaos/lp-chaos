@@ -8,6 +8,7 @@
       - [`guide--VM.md`](docs/guide--VM.md#prerequisites)
       - [`guide--Krkn.md`](docs/guide--Krkn.md#prerequisites)
       - [`guide--BenchmarkRunner.md`](docs/guide--BenchmarkRunner.md#prerequisites)
+      - [`guide--BSODdet.md`](docs/guide--BSODdet.md#prerequisites)
 
 
 ## Setup
@@ -28,9 +29,9 @@ Development Install:
 ## Configure and Write a Test
 
 Use indirect parametrization and `NamedDict` for schema sections. Keep payloads plain dictionaries: `cliCfg.ocCfg`, `cliCfg.vcCfg`, `fxtInf.vmCfg.ctxData`,
-`fxtInf.brCfg.brEnv`, `fxtInf.krknCfg.krknEnv`, and `fxtInf.gstCfg.imgSrc.CDI.credInfo.vaultInfo`. Common settings are `ns` (default: `default`), `kCfg`,
-`cliCfg.ocCfg`, `cliCfg.vcCfg`, and `testPars`. Dictionary sections merge; matching lists append. Existing value types must match unless either value is
-`None`. See each fixture guide for options and prerequisites.
+`fxtInf.brCfg.brEnv`, `fxtInf.krknCfg.krknEnv`, `fxtInf.bsodDetCfg.bsodDetEnv`, and `fxtInf.gstCfg.imgSrc.CDI.credInfo.vaultInfo`. Common settings are
+`ns` (default: `default`), `kCfg`, `cliCfg.ocCfg`, `cliCfg.vcCfg`, and `testPars`. Dictionary sections merge; matching lists append. Existing value types
+must match unless either value is `None`. See each fixture guide for options and prerequisites.
 
 ```python
 import pytest
@@ -65,6 +66,7 @@ Configure image and credentials first. See [direct VMs and custom templates](doc
       - [`guide--VM.md`](docs/guide--VM.md#best-practices)
       - [`guide--Krkn.md`](docs/guide--Krkn.md#best-practices)
       - [`guide--BenchmarkRunner.md`](docs/guide--BenchmarkRunner.md#best-practices)
+      - [`guide--BSODdet.md`](docs/guide--BSODdet.md#best-practices)
 
 
 ## NamedDict Merge API Reference
@@ -225,13 +227,14 @@ Only remove `--collect-only` on an authorized, disposable CUT after reviewing th
 
 #### Choose a Fixture
 
-Use these Fixtures to provision VMs, communicate with their guests, and inject chaos into a Cluster Under Test (CUT).
+Use these Fixtures to provision VMs, communicate with their guests, inject chaos into a Cluster Under Test (CUT), and detect guest crashes.
 
 | Fixture       | Purpose                                                                                       | Lifetime      |
 |---------------|-----------------------------------------------------------------------------------------------|---------------|
 | `fxtVM`       | Create VMs from a supplied or bundled YAML/Jinja template, with guest communication support.  | Per module    |
 | `fxtVMbyBR`   | Deploy VM workloads at scale through benchmark-runner's separate worker process.              | Per module    |
 | `fxtKrkn`     | Inject chaos into the CUT by running a Krkn Hub scenario.                                     | Per test      |
+| `fxtBSODdet`  | Detect a suspected Windows BSOD on a VM and collect its evidence (diagnostic only).           | Per test      |
 
 Both VM Fixtures return `vmList` and `vmCreate(...)` for additional batches. Setup waits for provisioning and, by default, VM startup/Ready; it is not a
 fire-and-forget background API. `vm.ssh` connects lazily when first used and supports guest commands, PowerShell, and file transfer. Ready does not prove guest
