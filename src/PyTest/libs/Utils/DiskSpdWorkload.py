@@ -5,6 +5,7 @@ Installs DiskSpd on the VM, uploads and runs its driver script as a
 scheduled task, and manages the workload's start/stop/cleanup lifecycle,
 built on top of `WindowsGuestOps`.
 '''
+import dataclasses
 import logging
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,23 +22,33 @@ from libs.Utils.WindowsGuestOps import WindowsGuestOps
 
 logs = logging.getLogger(__name__)
 
+
+@dataclasses.dataclass(frozen=True)
+class _RunContext:
+    '''Per-run identifiers, generated fresh by each `RunDiskSpd()` call.'''
+    taskName: str
+    diskspdScript: str
+    diskspdDir: str
+
+
 class DiskSpdWorkload:
     '''
     Manages the DiskSpd stress workload's install, run, and teardown on a VM.
 
-    Installs DiskSpd if missing, uploads its driver script, and starts it as
-    a scheduled task via `StartDiskSpd()`. `StopDiskSpd()` and
-    `DeleteDiskSpdTask()` stop the process and remove the scheduled task.
-    Prefer the `RunDiskSpd()` context manager, which runs these for you and
-    guarantees cleanup on exit.
+    `RunDiskSpd()` is the sole public entry point: it generates a fresh
+    unique task name, script name, and install/log directory for the run,
+    installs DiskSpd if missing, uploads its driver script, starts it as a
+    scheduled task, and guarantees cleanup (stop process, delete task,
+    remove install directory) on exit. Safe to call concurrently on the
+    same instance, since no per-run state is stored on `self`.
     '''
 
     def __init__(
-        self, 
-        name: str, 
-        ns: str, 
-        oc: OCcli, 
-        virtCtl: VirtCtlCLI, 
+        self,
+        name: str,
+        ns: str,
+        oc: OCcli,
+        virtCtl: VirtCtlCLI,
         fxtCfg: NamedDict,
         sshKeyPath: str | None = None,
     ) -> None:
@@ -45,7 +56,7 @@ class DiskSpdWorkload:
         :param name:        VM name identifier.
         :param ns:          Kubernetes namespace.
         :param oc:          OCcli instance.
-        :param vc:          VirtCtlCLI instance.
+        :param virtCtl:     VirtCtlCLI instance.
         :param fxtCfg:      Fixture configuration.
         :param sshKeyPath:  Path to SSH private key (default: ~/.ssh/openshift-qe.pem).
         '''
@@ -65,18 +76,15 @@ class DiskSpdWorkload:
         self.cfg = NamedDict(
             **(fxtCfg.testPars.get('WinStress', {}) or {})
         )
-        self.runId = uuid4().hex[:8]
-        self.taskName = f'{self.cfg.taskName}-{self.runId}'
-        self.diskspdScript = f'{Path(self.cfg.diskspdScript).stem}-{self.runId}.ps1'
-        self.diskspdDir = f'{self.cfg.diskspdDir}-{self.runId}'
 
-    def EnsureDiskSpdInstalled(self) -> str | None:
+    def _EnsureDiskSpdInstalled(self, run: _RunContext) -> str | None:
         '''
         Download and extract DiskSpd, verifying successful installation.
 
-        :return: True if DiskSpd is downloaded and exists; False otherwise.
+        :param run: Per-run identifiers from `RunDiskSpd()`.
+        :return:    True if DiskSpd is downloaded and exists; False otherwise.
         '''
-        diskspdDir = self.diskspdDir
+        diskspdDir = run.diskspdDir
         diskspdExe = self.cfg.diskspdExe
         diskspdArchive = self.cfg.diskspdArchive
         diskspdUrl = self.cfg.diskspdUrl
@@ -128,13 +136,14 @@ class DiskSpdWorkload:
             logs.error(f'Unexpected error downloading DiskSpd: {error}')
             return None
 
-    def StartDiskSpd(self, localScriptPath: Path) -> tuple[bool, str]:
+    def _StartDiskSpd(self, run: _RunContext, localScriptPath: Path) -> tuple[bool, str]:
         '''
         Ensure DiskSpd is installed, upload the stress script, and start it
         as a scheduled task.
 
-        :param localScriptPath: Local path to the DiskSpd PowerShell script to
-                                 upload and run on the VM.
+        :param run:              Per-run identifiers from `RunDiskSpd()`.
+        :param localScriptPath:  Local path to the DiskSpd PowerShell script
+                                  to upload and run on the VM.
         :return:
             A `(success, message)` tuple:
               - success: True if the scheduled task was registered and
@@ -142,12 +151,12 @@ class DiskSpdWorkload:
               - message: Empty string on success, otherwise a description of
                          the failure (install, upload, or scheduler error).
         '''
-        exePath = self.EnsureDiskSpdInstalled()
+        exePath = self._EnsureDiskSpdInstalled(run)
         if not exePath:
             return False, "Download Failed"
 
-        diskspdLogs = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{self.taskName}")
-        diskspdVMScript = f"{diskspdLogs}\\{self.diskspdScript}"
+        diskspdLogs = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{run.taskName}")
+        diskspdVMScript = f"{diskspdLogs}\\{run.diskspdScript}"
 
         if not diskspdLogs:
             return False, "Not able to ensure diskspd script path"
@@ -163,7 +172,7 @@ class DiskSpdWorkload:
         extraArgs = self.cfg.get('taskArgs')
         taskArgs = f'{taskArgs} {extraArgs}' if extraArgs else taskArgs
         result = self.winVM.RegisterAndStartTask(
-            taskName=self.taskName, 
+            taskName=run.taskName,
             scriptPath=diskspdVMScript,
             args=taskArgs
         )
@@ -173,7 +182,7 @@ class DiskSpdWorkload:
             return False, f'Unexpected scheduler output: {result.stdout!r}'
         return True, ''
 
-    def StopDiskSpd(self) -> bool:
+    def _StopDiskSpd(self) -> bool:
         '''
         Stop the running DiskSpd process, if any.
 
@@ -188,33 +197,47 @@ class DiskSpdWorkload:
         logs.info(f'Process diskspd is found running, stopping...')
         result = self.winVM.StopProcess(procName=self.cfg.diskspdExe)
         return result
-        
-    def DeleteDiskSpdTask(self) -> bool:
-        '''Delete the DiskSpd scheduled task if it exists.'''
-        return self.winVM.StopAndUnregisterTask(taskName=self.taskName)
 
-    def CleanupDiskSpd(self) -> bool:
+    def _DeleteDiskSpdTask(self, run: _RunContext) -> bool:
+        '''
+        Delete the DiskSpd scheduled task if it exists.
+
+        :param run: Per-run identifiers from `RunDiskSpd()`.
+        '''
+        return self.winVM.StopAndUnregisterTask(taskName=run.taskName)
+
+    def _CleanupDiskSpd(self, run: _RunContext) -> bool:
         '''
         Remove this run's DiskSpd install/log directory on the VM.
 
+        :param run: Per-run identifiers from `RunDiskSpd()`.
         :return:    True if the directory was removed or already absent;
                     False on error.
         '''
-        return self.winVM.RemoveDirectory(self.diskspdDir)
+        return self.winVM.RemoveDirectory(run.diskspdDir)
 
     @contextmanager
     def RunDiskSpd(self, localScriptPath: Path) -> Generator['DiskSpdWorkload', None, None]:
         '''
         Context manager for DiskSpd lifecycle.
 
-        Automatically triggers DiskSpd and cleans up on exit.
+        Generates a fresh run ID for this invocation's task name, script
+        name, and install/log directory, then triggers DiskSpd and cleans
+        up on exit. Each call is self-contained and safe to run concurrently
+        with other `RunDiskSpd()` calls on the same instance.
 
         :param localScriptPath: Script path for the task.
         :yield: Self for use in with block.
         :raises RuntimeError: If DiskSpd trigger fails.
         '''
+        runId = uuid4().hex[:8]
+        run = _RunContext(
+            taskName=f'{self.cfg.taskName}-{runId}',
+            diskspdScript=f'{Path(self.cfg.diskspdScript).stem}-{runId}.ps1',
+            diskspdDir=f'{self.cfg.diskspdDir}-{runId}',
+        )
         try:
-            success, errorMsg = self.StartDiskSpd(localScriptPath)
+            success, errorMsg = self._StartDiskSpd(run, localScriptPath)
             if not success:
                 raise RuntimeError(f'Failed to trigger DiskSpd: {errorMsg}')
 
@@ -223,9 +246,9 @@ class DiskSpdWorkload:
 
         finally:
             for operation, cleanup in (
-                ('delete DiskSpd task', self.DeleteDiskSpdTask),
-                ('stop DiskSpd', self.StopDiskSpd),
-                ('stop DiskSpd', self.CleanupDiskSpd),
+                ('delete DiskSpd task', lambda: self._DeleteDiskSpdTask(run)),
+                ('stop DiskSpd', self._StopDiskSpd),
+                ('clean up DiskSpd directory', lambda: self._CleanupDiskSpd(run)),
             ):
                 try:
                     if not cleanup():
