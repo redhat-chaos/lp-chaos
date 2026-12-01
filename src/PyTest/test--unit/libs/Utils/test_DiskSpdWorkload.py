@@ -103,12 +103,12 @@ def test_EnsureDiskSpdInstalled_ReturnsExistingExePathWithoutDownloading(
 ) -> None:
     workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd'
     workload.vm.ssh.RunPowerShell.return_value = CmdRes(
-        'C:\\DiskSpd\\amd64\\diskspd.exe\n', '', 0, True,
+        'C:\\Tools\\stress-tool.exe\n', '', 0, True,
     )
 
     result = workload.workload.EnsureDiskSpdInstalled()
 
-    assert (result == 'C:\\DiskSpd\\amd64\\diskspd.exe')
+    assert (result == 'C:\\Tools\\stress-tool.exe')
     workload.vm.ssh.RunPowerShell.assert_called_once()
     workload.winVM.DownloadUtility.assert_not_called()
     workload.winVM.ExtractArchive.assert_not_called()
@@ -119,7 +119,7 @@ def test_EnsureDiskSpdInstalled_DownloadsExtractsAndVerifiesWhenMissing(
 ) -> None:
     workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd'
     notFound = CmdRes('', '', 0, True)
-    verifyFound = CmdRes('C:\\DiskSpd\\amd64\\diskspd.exe\n', '', 0, True)
+    verifyFound = CmdRes('C:\\Tools\\stress-tool.exe\n', '', 0, True)
     testPathTrue = CmdRes('True\n', '', 0, True)
     workload.vm.ssh.RunPowerShell.side_effect = [notFound, verifyFound, testPathTrue]
     workload.winVM.DownloadUtility.return_value = True
@@ -127,7 +127,7 @@ def test_EnsureDiskSpdInstalled_DownloadsExtractsAndVerifiesWhenMissing(
 
     result = workload.workload.EnsureDiskSpdInstalled()
 
-    assert (result == 'C:\\DiskSpd\\amd64\\diskspd.exe')
+    assert (result == 'C:\\Tools\\stress-tool.exe')
     workload.winVM.DownloadUtility.assert_called_once_with(
         workload.cfg.diskspdUrl, 'C:\\DiskSpd',
     )
@@ -177,7 +177,7 @@ def test_EnsureDiskSpdInstalled_ReturnsNoneWhenFinalTestPathFalse(
 ) -> None:
     workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd'
     notFound = CmdRes('', '', 0, True)
-    verifyFound = CmdRes('C:\\DiskSpd\\amd64\\diskspd.exe\n', '', 0, True)
+    verifyFound = CmdRes('C:\\Tools\\stress-tool.exe\n', '', 0, True)
     testPathFalse = CmdRes('False\n', '', 0, True)
     workload.vm.ssh.RunPowerShell.side_effect = [notFound, verifyFound, testPathFalse]
     workload.winVM.DownloadUtility.return_value = True
@@ -214,7 +214,7 @@ def test_StartDiskSpd_ReturnsFalseWhenEnsurePathFails(
 ) -> None:
     monkeypatch.setattr(
         workload.workload, 'EnsureDiskSpdInstalled',
-        mock.Mock(return_value='C:\\DiskSpd\\amd64\\diskspd.exe'),
+        mock.Mock(return_value='C:\\Tools\\stress-tool.exe'),
     )
     workload.winVM.EnsurePath.return_value = None
 
@@ -230,7 +230,7 @@ def test_StartDiskSpd_ReturnsFalseWhenSendFileFails(
 ) -> None:
     monkeypatch.setattr(
         workload.workload, 'EnsureDiskSpdInstalled',
-        mock.Mock(return_value='C:\\DiskSpd\\amd64\\diskspd.exe'),
+        mock.Mock(return_value='C:\\Tools\\stress-tool.exe'),
     )
     workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd\\diskspd--stress.ps1'
     workload.winVM.SendFile.return_value = False
@@ -248,15 +248,17 @@ def test_StartDiskSpd_ReturnsResultFromRegisterAndStartTask(
     success: bool,
     stderr: str,
 ) -> None:
-    exePath = 'C:\\DiskSpd\\amd64\\diskspd.exe'
     localScript = Path('/local/diskspd--stress.ps1')
+    exePath = 'C:\\Tools\\stress-tool.exe'
     monkeypatch.setattr(
-        workload.workload, 'EnsureDiskSpdInstalled', mock.Mock(return_value=exePath),
+        workload.workload, 'EnsureDiskSpdInstalled',
+        mock.Mock(return_value=exePath),
     )
     workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd\\diskspd--stress.ps1'
     workload.winVM.SendFile.return_value = True
+    stdout = 'task-start-accepted\n' if success else ''
     workload.winVM.RegisterAndStartTask.return_value = CmdRes(
-        'task-start-accepted\n', stderr, (0 if success else 1), success,
+        stdout, stderr, (0 if success else 1), success,
     )
 
     result = workload.workload.StartDiskSpd(localScript)
@@ -273,8 +275,29 @@ def test_StartDiskSpd_ReturnsResultFromRegisterAndStartTask(
     workload.winVM.RegisterAndStartTask.assert_called_once_with(
         taskName=workload.cfg.taskName,
         scriptPath='C:\\DiskSpd\\diskspd--stress.ps1',
-        args=f'{workload.cfg.taskArgs} -DiskSpdExePath `"{exePath}`"',
+        args=f'-DiskSpdExePath `"{exePath}`" {workload.cfg.taskArgs}',
     )
+
+
+def test_StartDiskSpd_ReturnsFalseWhenSchedulerOutputUnexpected(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        workload.workload, 'EnsureDiskSpdInstalled',
+        mock.Mock(return_value='C:\\Tools\\stress-tool.exe'),
+    )
+    workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd\\diskspd--stress.ps1'
+    workload.winVM.SendFile.return_value = True
+    workload.winVM.RegisterAndStartTask.return_value = CmdRes(
+        'unexpected-output\n', '', 0, True,
+    )
+
+    result = workload.workload.StartDiskSpd(Path('/local/diskspd--stress.ps1'))
+
+    assert (result == (
+        False, "Unexpected scheduler output: 'unexpected-output\\n'",
+    ))
 
 
 def test_StopDiskSpd_ReturnsFalseWhenProcessNotRunning(
@@ -283,30 +306,28 @@ def test_StopDiskSpd_ReturnsFalseWhenProcessNotRunning(
     workload.winVM.IsProcRunning.return_value = False
 
     assert (workload.workload.StopDiskSpd() is False)
-    workload.winVM.GetPpid.assert_not_called()
-    workload.winVM.KillPidTree.assert_not_called()
+    workload.winVM.IsProcRunning.assert_called_with(procName=workload.cfg.diskspdExe)
+    workload.winVM.StopProcess.assert_not_called()
 
 
-def test_StopDiskSpd_KillsProcessTreeUsingParentPid(
+def test_StopDiskSpd_StopsProcessWhenRunning(
     workload: WorkloadContext,
 ) -> None:
     workload.winVM.IsProcRunning.return_value = True
-    workload.winVM.GetPpid.return_value = '4242'
-    workload.winVM.KillPidTree.return_value = True
+    workload.winVM.StopProcess.return_value = True
 
     assert (workload.workload.StopDiskSpd() is True)
-    workload.winVM.IsProcRunning.assert_called_once_with(
-        procName=workload.cfg.diskspdExe,
-    )
-    workload.winVM.GetPpid.assert_called_once_with(procName=workload.cfg.diskspdExe)
-    workload.winVM.KillPidTree.assert_called_once_with(pid='4242')
+    workload.winVM.IsProcRunning.assert_called_with(procName=workload.cfg.diskspdExe)
+    workload.winVM.StopProcess.assert_called_once_with(procName=workload.cfg.diskspdExe)
 
 
 def test_DeleteDiskSpdTask_DelegatesToWinVM(workload: WorkloadContext) -> None:
-    workload.winVM.DeleteTask.return_value = True
+    workload.winVM.StopAndUnregisterTask.return_value = True
 
     assert (workload.workload.DeleteDiskSpdTask() is True)
-    workload.winVM.DeleteTask.assert_called_once_with(taskName=workload.cfg.taskName)
+    workload.winVM.StopAndUnregisterTask.assert_called_once_with(
+        taskName=workload.cfg.taskName,
+    )
 
 
 def test_RunDiskSpd_YieldsSelfAndCleansUpOnSuccess(

@@ -1,4 +1,7 @@
-'''Windows VM Stress testing utilities.'''
+'''
+Windows guest operations over SSH/PowerShell: file transfer, downloads and
+archive extraction, scheduled task management, and process monitoring.
+'''
 import logging
 from pathlib import Path
 from pathlib import PureWindowsPath
@@ -9,7 +12,11 @@ from libs.Utils.CmdExec import CmdRes
 logs = logging.getLogger(__name__)
 
 class WindowsGuestOps:
-    '''Windows VM operations: file management, process monitoring, scheduled tasks.'''
+    '''
+    Windows guest operations over a VM's SSH/PowerShell session: file
+    transfer, downloads/archives, path handling, scheduled tasks, and
+    process monitoring.
+    '''
     
     def __init__(self, vm: VM) -> None:
         '''
@@ -126,56 +133,7 @@ class WindowsGuestOps:
                 f'}}'
             )
         return result
-
-    def GetPid(self, procName: str) -> str:
-        '''
-        Get process ID by process name.
-
-        :param procName:    Process name (e.g., 'diskspd.exe').
-        :return:            Process ID as string.
-        :raises RuntimeError: If process not found.
-        '''
-        result = self.vm.ssh.RunPowerShell(
-            f'(Get-CimInstance Win32_Process -Filter "Name = \'{procName}\'").ProcessId'
-        )
-        if not result.success or not result.stdout.strip():
-            raise RuntimeError(f'{procName} process not found')
-        return result.stdout.strip()
-        
-    def GetPpid(self, procName: str) -> str:
-        '''
-        Get parent process ID by process name.
-
-        :param procName:    Process name.
-        :return:            Parent process ID as string.
-        :raises RuntimeError: If process not found.
-        '''
-        result = self.vm.ssh.RunPowerShell(
-            f'(Get-CimInstance Win32_Process -Filter "Name = \'{procName}\'").ParentProcessId'
-        )
-        if not result.success or not result.stdout.strip():
-            raise RuntimeError(f'{procName} process not found')
-        return result.stdout.strip()
-        
-    def KillPidTree(self, pid: int) -> bool:
-        '''
-        Kill process and its children.
-
-        :param pid:     Process ID to kill.
-        :return:        True if successful; False otherwise.
-        '''
-        try:
-            logs.info(f'Killing process tree: PID {pid}')
-            result = self.vm.ssh.RunPowerShell(f'taskkill /PID {pid} /T /F')
-            if not result.success:
-                logs.error(f'Failed to kill process tree: {result.stderr.strip()}')
-                return False
-            logs.info(f'Process tree {pid} terminated')
-            return True
-        except Exception as error:
-            logs.error(f'Error killing process: {error}')
-            return False
-
+   
     def TaskExists(self, taskName: str) -> bool:
         '''
         Check if scheduled task exists.
@@ -187,8 +145,8 @@ class WindowsGuestOps:
             f'Get-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue'
         )
         return result.success and bool(result.stdout.strip())
-        
-    def DeleteTask(self, taskName: str) -> bool:
+
+    def StopAndUnregisterTask(self, taskName: str) -> bool:
         '''
         Delete scheduled task if it exists.
 
@@ -198,18 +156,35 @@ class WindowsGuestOps:
         if not self.TaskExists(taskName):
             logs.info(f'Task does not exist: {taskName}')
             return True
-        logs.info(f'Deleting task: {taskName}')
+        logs.info(f'Stop and Unregister task: {taskName}')
         result = self.vm.ssh.RunPowerShell(
             f'Stop-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue; '
             f'Unregister-ScheduledTask -TaskName "{taskName}" -Confirm:$false'
         )
         if not result.success:
-            logs.error(f'Failed to delete task {taskName}: {result.stderr}')
+            logs.error(f'Failed to unregister task {taskName}: {result.stderr}')
             return False
         if self.TaskExists(taskName):
-            logs.error(f'Task:{taskName} still exists after deletion')
+            logs.error(f'Task:{taskName} still exists after unregistering')
             return False
-        logs.info(f'Task deleted successfully {taskName}')
+        logs.info(f'Task stopped and unregistered successfully {taskName}')
+        return True
+
+    def StopProcess(self, procName: str) -> bool:
+        '''
+        Forcibly stop all running instances of a process by name.
+
+        :param procName:    Process name to stop (e.g. 'diskspd.exe').
+        :return:            True if the stop command succeeded; False on error.
+        '''
+        name = Path(procName).stem
+        result = self.vm.ssh.RunPowerShell(
+            f'Stop-Process -Name "{name}" -Force -ErrorAction SilentlyContinue; '
+        )
+        if not result.success:
+            logs.error(f'Failed to stop the process {procName}: {result.stderr}')
+            return False
+        logs.info(f'All {procName} processes stopped')
         return True
 
     def IsProcRunning(self, procName: str) -> bool:

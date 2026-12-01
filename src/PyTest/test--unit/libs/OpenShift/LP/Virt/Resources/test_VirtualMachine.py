@@ -3,6 +3,7 @@ from unittest import mock
 import pytest
 
 import libs.OpenShift.LP.Virt.Resources.VirtualMachine as MUT
+from libs.Utils.CmdExec import CmdRes
 
 
 @pytest.mark.parametrize('tracked', [False, True])
@@ -93,3 +94,63 @@ def test_Create_PropagatesCreationFailure() -> None:
     resCreate.assert_called_once_with(
         oc, resCfg.yaml, ownInf, optsNewRes=options,
     )
+
+
+def test_GetDV_ReturnsStrippedDataVolumeNameOnSuccess() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('my-dv\n', '', 0, True)
+
+    assert (MUT.getDV(oc, 'my-vm', 'my-ns') == 'my-dv')
+    oc.Run.assert_called_once_with(
+        'get', 'vm', 'my-vm',
+        o='jsonpath={.spec.template.spec.volumes[*].dataVolume.name}',
+        n='my-ns',
+    )
+
+
+def test_GetDV_ReturnsNoneWhenCommandFails() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (MUT.getDV(oc, 'my-vm', 'my-ns') is None)
+
+
+def test_GetPVC_ReturnsStrippedPersistentVolumeNameOnSuccess() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('my-pv\n', '', 0, True)
+
+    assert (MUT.getPVC(oc, 'my-dv', 'my-ns') == 'my-pv')
+    oc.Run.assert_called_once_with(
+        'get', 'pvc', 'my-dv',
+        o='jsonpath={.spec.volumeName}',
+        n='my-ns',
+    )
+
+
+def test_GetPVC_ReturnsNoneWhenCommandFails() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (MUT.getPVC(oc, 'my-dv', 'my-ns') is None)
+
+
+def test_GetPVPoolImage_ReturnsPoolAndImageNameOnSuccess() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('my-pool,my-image\n', '', 0, True)
+
+    assert (MUT.getPVPoolImage(oc, 'my-pv', 'my-ns') == ['my-pool', 'my-image'])
+    oc.Run.assert_called_once_with(
+        'get', 'pv', 'my-pv',
+        o=(
+            'jsonpath={.spec.csi.volumeAttributes.pool},'
+            '{.spec.csi.volumeAttributes.imageName}'
+        ),
+        n='vm-test',
+    )
+
+
+def test_GetPVPoolImage_ReturnsNoneWhenCommandFails() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (MUT.getPVPoolImage(oc, 'my-pv', 'my-ns') is None)
