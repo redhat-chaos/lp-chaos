@@ -236,15 +236,14 @@ class WindowsGuestOps:
             if isFile:
                 # For file path, check/create parent directory
                 checkPath = str(PureWindowsPath(expandedPath).parent)
-                #checkPath = f'Split-Path -Path "{expandedPath}" -Parent'
                 pathType = 'Directory (parent of file)'
             else:
                 # For folder path, check/create the path itself
-                checkPath = f'"{expandedPath}"'
+                checkPath = expandedPath
                 pathType = 'Directory'
 
             result = self.vm.ssh.RunPowerShell(
-                f'Test-Path -Path {checkPath} -PathType Container'
+                f'Test-Path -Path "{checkPath}" -PathType Container'
             )
 
             if result.success and result.stdout.strip().lower() == 'true':
@@ -350,4 +349,33 @@ class WindowsGuestOps:
             return True
         except Exception as error:
             logs.error(f'Unexpected error sending file: {error}')
+            return False
+
+    def RemoveDirectory(self, destPath: str) -> bool:
+        '''
+        Recursively remove a directory on the VM, if it exists.
+
+        :param destPath:    Directory path to remove.
+        :return:            True if removed or already absent; False on error.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                f'Test-Path -Path "{destPath}" -PathType Container'
+            )
+            if result.success and result.stdout.strip().lower() == 'false':
+                logs.info(f'{destPath} does not exist')
+                return True
+            result = self.vm.ssh.RunPowerShell(
+                f'try {{ '
+                f'  Remove-Item -Path "{destPath}" -Recurse -Force -ErrorAction Stop; '
+                f'}} catch {{ '
+                f'  Write-Error "Removal failed: $_"; exit 1; '
+                f'}}'
+            )
+            if not result.success:
+                logs.error(f'Failed to remove directory {destPath}: {result.stderr}')
+                return False
+            return True
+        except Exception as error:
+            logs.error(f'Unexpected error while deleting directory {destPath}: {error}')
             return False

@@ -11,6 +11,7 @@ from pathlib import Path
 from pathlib import PureWindowsPath
 import os
 from typing import Generator
+from uuid import uuid4
 
 from libs.OpenShift.LP.Virt.VM.VM import VM
 from libs.OpenShift.OCP.CLI.OC import OCcli
@@ -64,6 +65,10 @@ class DiskSpdWorkload:
         self.cfg = NamedDict(
             **(fxtCfg.testPars.get('WinStress', {}) or {})
         )
+        self.runId = uuid4().hex[:8]
+        self.taskName = f'{self.cfg.taskName}-{self.runId}'
+        self.diskspdScript = f'{Path(self.cfg.diskspdScript).stem}-{self.runId}.ps1'
+        self.diskspdDir = f'{self.cfg.diskspdDir}-{self.runId}'
 
     def EnsureDiskSpdInstalled(self) -> str | None:
         '''
@@ -71,7 +76,7 @@ class DiskSpdWorkload:
 
         :return: True if DiskSpd is downloaded and exists; False otherwise.
         '''
-        diskspdDir = self.cfg.diskspdDir
+        diskspdDir = self.diskspdDir
         diskspdExe = self.cfg.diskspdExe
         diskspdArchive = self.cfg.diskspdArchive
         diskspdUrl = self.cfg.diskspdUrl
@@ -104,7 +109,7 @@ class DiskSpdWorkload:
 
             logs.info('Verifying DiskSpd executable...')
             result = self.vm.ssh.RunPowerShell(
-                f'Get-ChildItem -Path {diskspdDir} -Filter {diskspdExe} -Recurse -File'
+                f'Get-ChildItem -Path {diskspdDir}/amd64 -Filter {diskspdExe} -Recurse -File'
                 f'| Select-Object -ExpandProperty FullName'
             )
             if not result.success :
@@ -141,8 +146,10 @@ class DiskSpdWorkload:
         if not exePath:
             return False, "Download Failed"
 
-        diskspdVMScript = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{self.cfg.diskspdScript}", isFile=True)
-        if not diskspdVMScript:
+        diskspdLogs = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{self.taskName}")
+        diskspdVMScript = f"{diskspdLogs}\\{self.diskspdScript}"
+
+        if not diskspdLogs:
             return False, "Not able to ensure diskspd script path"
         logs.info(f'Ensured diskspd script path:{diskspdVMScript}')
         if not self.winVM.SendFile(
@@ -152,11 +159,11 @@ class DiskSpdWorkload:
         ):
             return False, "Trigger script upload failed"
 
-        taskArgs = f'-DiskSpdExePath `"{exePath}`"'
+        taskArgs = f'-DiskSpdExePath `"{exePath}`" -TestBaseDir `"{diskspdLogs}`" '
         extraArgs = self.cfg.get('taskArgs')
         taskArgs = f'{taskArgs} {extraArgs}' if extraArgs else taskArgs
         result = self.winVM.RegisterAndStartTask(
-            taskName=self.cfg.taskName, 
+            taskName=self.taskName, 
             scriptPath=diskspdVMScript,
             args=taskArgs
         )
@@ -184,7 +191,16 @@ class DiskSpdWorkload:
         
     def DeleteDiskSpdTask(self) -> bool:
         '''Delete the DiskSpd scheduled task if it exists.'''
-        return self.winVM.StopAndUnregisterTask(taskName=self.cfg.taskName)
+        return self.winVM.StopAndUnregisterTask(taskName=self.taskName)
+
+    def CleanupDiskSpd(self) -> bool:
+        '''
+        Remove this run's DiskSpd install/log directory on the VM.
+
+        :return:    True if the directory was removed or already absent;
+                    False on error.
+        '''
+        return self.winVM.RemoveDirectory(self.diskspdDir)
 
     @contextmanager
     def RunDiskSpd(self, localScriptPath: Path) -> Generator['DiskSpdWorkload', None, None]:
@@ -209,6 +225,7 @@ class DiskSpdWorkload:
             for operation, cleanup in (
                 ('delete DiskSpd task', self.DeleteDiskSpdTask),
                 ('stop DiskSpd', self.StopDiskSpd),
+                ('stop DiskSpd', self.CleanupDiskSpd),
             ):
                 try:
                     if not cleanup():
