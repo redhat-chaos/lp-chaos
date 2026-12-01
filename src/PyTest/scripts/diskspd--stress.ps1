@@ -54,11 +54,13 @@ if ([string]::IsNullOrEmpty($TestBaseDir)) {
 }
 
 # Create test directory
-try {
-    New-Item -Path $TestBaseDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
-} catch {
-    Write-Host "Error: Cannot create test directory $TestBaseDir : $_" -ForegroundColor Red
-    exit 1
+if (-not (Test-Path $TestBaseDir)) {
+    try {
+        New-Item -Path $TestBaseDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    } catch {
+        Write-Host "Error: Cannot create test directory $TestBaseDir : $_" -ForegroundColor Red
+        exit 1
+    }
 }
 
 $TestFilePath = Join-Path $TestBaseDir "diskspd-test.dat"

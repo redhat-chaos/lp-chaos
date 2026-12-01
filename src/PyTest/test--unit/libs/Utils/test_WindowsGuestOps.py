@@ -441,7 +441,7 @@ def test_EnsurePath_ReturnsExistingParentForFile_WithoutCreating(
 
     assert (result == 'C:\\DiskSpd\\diskspd--stress.ps1')
     guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
-        'Test-Path -Path C:\\DiskSpd -PathType Container',
+        'Test-Path -Path "C:\\DiskSpd" -PathType Container',
     )
 
 
@@ -645,3 +645,43 @@ def test_SendFile_ReturnsFalseOnUnexpectedException(
     result = guestOps.guestOps.SendFile(sourceFile, 'C:\\DiskSpd\\script.ps1')
 
     assert (result is False)
+
+
+def test_RemoveDirectory_ReturnsTrueWhenDirectoryDoesNotExist(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('False\n', '', 0, True)
+
+    assert (guestOps.guestOps.RemoveDirectory('C:\\DiskSpd') is True)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'Test-Path -Path "C:\\DiskSpd" -PathType Container',
+    )
+
+
+def test_RemoveDirectory_ReturnsTrueWhenRemovedSuccessfully(
+    guestOps: GuestOpsContext,
+) -> None:
+    exists = CmdRes('True\n', '', 0, True)
+    removed = CmdRes('', '', 0, True)
+    guestOps.vm.ssh.RunPowerShell.side_effect = [exists, removed]
+
+    assert (guestOps.guestOps.RemoveDirectory('C:\\DiskSpd') is True)
+    assert (guestOps.vm.ssh.RunPowerShell.call_count == 2)
+
+
+def test_RemoveDirectory_ReturnsFalseWhenRemovalCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    exists = CmdRes('True\n', '', 0, True)
+    removeFailed = CmdRes('', 'boom', 1, False)
+    guestOps.vm.ssh.RunPowerShell.side_effect = [exists, removeFailed]
+
+    assert (guestOps.guestOps.RemoveDirectory('C:\\DiskSpd') is False)
+
+
+def test_RemoveDirectory_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.RemoveDirectory('C:\\DiskSpd') is False)
