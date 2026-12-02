@@ -96,19 +96,10 @@ Write-Host "  Mode                 : $(if ($Continuous) { 'CONTINUOUS (Ctrl+C to
 Write-Host "====================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# --- SETUP SIGNAL HANDLER FOR GRACEFUL SHUTDOWN ---
-$script:StopRequested = $false
-
-$null = Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {
-    Write-Host "`nShutdown signal received, stopping stress test..." -ForegroundColor Yellow
-    $script:StopRequested = $true
-}
-
 # --- MAIN LOOP ---
 $SuccessCount = 0
 $FailureCount = 0
 $TotalElapsedSec = 0
-$LoopCondition = if ($Continuous) { { $true } } else { { $i -le $Iterations } }
 $i = 0
 
 if ($Continuous) {
@@ -117,103 +108,100 @@ if ($Continuous) {
     Write-Host ""
 }
 
-while ($Continuous -or ($i -lt $Iterations)) {
-    $i++
+try {
+    while ($Continuous -or ($i -lt $Iterations)) {
+        $i++
 
-    if ($Continuous) {
-        Write-Host "[$i] Starting iteration..." -ForegroundColor Cyan
-    } else {
-        Write-Host "[$($i)/$($Iterations)] Starting iteration..." -ForegroundColor Cyan
-    }
-
-    Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] run start"
-
-    # Build command arguments (note: -r must come before target file)
-    $Arguments = @(
-        "-t$Threads",
-        "-o$OutstandingIOs",
-        "-b$BlockSize",
-        "-w$WritePercentage",
-        "-d$DurationSec",
-        "-Sh",      # Show latency histogram
-        "-Zr",      # Zero write buffers (randomize)
-        "-L",       # Measure latency
-        "-c$TestFileSize"
-    )
-
-    if ($Random) {
-        $Arguments += "-r"  # Random I/O pattern (must come before target file)
-    }
-
-    $Arguments += $TestFilePath
-
-    # Run DiskSpd
-    try {
-        $StartTime = Get-Date
-        & $DiskSpdExePath $Arguments *>> $LogFilePath
-        $EndTime = Get-Date
-        $ElapsedSec = ($EndTime - $StartTime).TotalSeconds
-        $TotalElapsedSec += $ElapsedSec
-
-        if ($LASTEXITCODE -eq 0) {
-            if ($Continuous) {
-                Write-Host "[$i] Completed successfully in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Green
-            } else {
-                Write-Host "[$($i)/$($Iterations)] Completed successfully in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Green
-            }
-            Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] run end (SUCCESS, elapsed: $([math]::Round($ElapsedSec, 2))s)"
-            $SuccessCount++
+        if ($Continuous) {
+            Write-Host "[$i] Starting iteration..." -ForegroundColor Cyan
         } else {
-            if ($Continuous) {
-                Write-Host "[$i] Completed with exit code: $LASTEXITCODE in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Yellow
+            Write-Host "[$($i)/$($Iterations)] Starting iteration..." -ForegroundColor Cyan
+        }
+
+        Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] run start"
+
+        # Build command arguments (note: -r must come before target file)
+        $Arguments = @(
+            "-t$Threads",
+            "-o$OutstandingIOs",
+            "-b$BlockSize",
+            "-w$WritePercentage",
+            "-d$DurationSec",
+            "-Sh",      # Show latency histogram
+            "-Zr",      # Zero write buffers (randomize)
+            "-L",       # Measure latency
+            "-c$TestFileSize"
+        )
+
+        if ($Random) {
+            $Arguments += "-r"  # Random I/O pattern (must come before target file)
+        }
+
+        $Arguments += $TestFilePath
+
+        # Run DiskSpd
+        try {
+            $StartTime = Get-Date
+            & $DiskSpdExePath $Arguments *>> $LogFilePath
+            $EndTime = Get-Date
+            $ElapsedSec = ($EndTime - $StartTime).TotalSeconds
+            $TotalElapsedSec += $ElapsedSec
+
+            if ($LASTEXITCODE -eq 0) {
+                if ($Continuous) {
+                    Write-Host "[$i] Completed successfully in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Green
+                } else {
+                    Write-Host "[$($i)/$($Iterations)] Completed successfully in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Green
+                }
+                Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] run end (SUCCESS, elapsed: $([math]::Round($ElapsedSec, 2))s)"
+                $SuccessCount++
             } else {
-                Write-Host "[$($i)/$($Iterations)] Completed with exit code: $LASTEXITCODE in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Yellow
+                if ($Continuous) {
+                    Write-Host "[$i] Completed with exit code: $LASTEXITCODE in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Yellow
+                } else {
+                    Write-Host "[$($i)/$($Iterations)] Completed with exit code: $LASTEXITCODE in $([math]::Round($ElapsedSec, 2))s" -ForegroundColor Yellow
+                }
+                Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] run end (EXIT CODE: $LASTEXITCODE, elapsed: $([math]::Round($ElapsedSec, 2))s)"
+                $FailureCount++
             }
-            Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] run end (EXIT CODE: $LASTEXITCODE, elapsed: $([math]::Round($ElapsedSec, 2))s)"
+        } catch {
+            if ($Continuous) {
+                Write-Host "[$i] Error running DiskSpd: $_" -ForegroundColor Red
+            } else {
+                Write-Host "[$($i)/$($Iterations)] Error running DiskSpd: $_" -ForegroundColor Red
+            }
+            Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] Error: $_"
             $FailureCount++
         }
-    } catch {
+
+        # Sleep between iterations
         if ($Continuous) {
-            Write-Host "[$i] Error running DiskSpd: $_" -ForegroundColor Red
+            Write-Host "Waiting $SleepBetweenIterations second(s) before next iteration (Press Ctrl+C to stop)..." -ForegroundColor Yellow
         } else {
-            Write-Host "[$($i)/$($Iterations)] Error running DiskSpd: $_" -ForegroundColor Red
+            if ($i -lt $Iterations) {
+                Write-Host "Waiting $SleepBetweenIterations second(s) before next iteration..." -ForegroundColor Yellow
+            }
         }
-        Add-Content $LogFilePath "$(Get-Date -Format u) [Iteration $i] Error: $_"
-        $FailureCount++
-    }
 
-    # Sleep between iterations
+        Start-Sleep -Seconds $SleepBetweenIterations
+    }
+} finally {
+    # --- SUMMARY --- (always runs: normal completion or Ctrl+C unwind)
+    Write-Host ""
+    Write-Host "================ Execution Summary ================" -ForegroundColor Cyan
     if ($Continuous) {
-        Write-Host "Waiting $SleepBetweenIterations second(s) before next iteration (Press Ctrl+C to stop)..." -ForegroundColor Yellow
+        Write-Host "  Mode             : Continuous (stopped by user)"
     } else {
-        if ($i -lt $Iterations) {
-            Write-Host "Waiting $SleepBetweenIterations second(s) before next iteration..." -ForegroundColor Yellow
-        }
+        Write-Host "  Total Iterations : $Iterations"
     }
-
-    Start-Sleep -Seconds $SleepBetweenIterations
-
-    # Exit continuous loop on stop signal
-    if ($Continuous -and $script:StopRequested) {
-        break
-    }
+    Write-Host "  Completed Runs   : $i"
+    Write-Host "  Successful       : $SuccessCount" -ForegroundColor Green
+    Write-Host "  Failed           : $FailureCount" -ForegroundColor $(if ($FailureCount -gt 0) { "Red" } else { "Green" })
+    Write-Host "  Total Time       : $([math]::Round($TotalElapsedSec, 2)) seconds"
+    Write-Host "  Log File         : $LogFilePath"
+    Write-Host "=================================================" -ForegroundColor Cyan
+    Write-Host ""
 }
-
-# --- SUMMARY ---
-Write-Host ""
-Write-Host "================ Execution Summary ================" -ForegroundColor Cyan
-if ($Continuous) {
-    Write-Host "  Mode             : Continuous (stopped by user)"
-} else {
-    Write-Host "  Total Iterations : $Iterations"
-}
-Write-Host "  Completed Runs   : $i"
-Write-Host "  Successful       : $SuccessCount" -ForegroundColor Green
-Write-Host "  Failed           : $FailureCount" -ForegroundColor $(if ($FailureCount -gt 0) { "Red" } else { "Green" })
-Write-Host "  Total Time       : $([math]::Round($TotalElapsedSec, 2)) seconds"
-Write-Host "  Log File         : $LogFilePath"
-Write-Host "=================================================" -ForegroundColor Cyan
-Write-Host ""
 
 # Exit with appropriate code
 if ($FailureCount -gt 0) {
