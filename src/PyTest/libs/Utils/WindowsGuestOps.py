@@ -155,7 +155,7 @@ class WindowsGuestOps:
         '''
         if not self.TaskExists(taskName):
             logs.info(f'Task does not exist: {taskName}')
-            return True
+            return False
         logs.info(f'Stop and Unregister task: {taskName}')
         result = self.vm.ssh.RunPowerShell(
             f'Stop-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue; '
@@ -256,7 +256,7 @@ class WindowsGuestOps:
                 result = self.vm.ssh.RunPowerShell(
                     f'try {{ '
                     f'  $parentDir = Split-Path -Path "{expandedPath}" -Parent; '
-                    f'  New-Item -Path $parentDir -ItemType Directory -Force | Out-Null; '
+                    f'  New-Item -Path $parentDir -ItemType Directory -Force -ErrorAction Stop | Out-Null; '
                     f'  Write-Output "Created"; '
                     f'}} catch {{ '
                     f'  Write-Error "Creation failed: $_"; exit 1; '
@@ -266,7 +266,7 @@ class WindowsGuestOps:
                 # Create directory
                 result = self.vm.ssh.RunPowerShell(
                     f'try {{ '
-                    f'  New-Item -Path "{expandedPath}" -ItemType Directory -Force | Out-Null; '
+                    f'  New-Item -Path "{expandedPath}" -ItemType Directory -Force -ErrorAction Stop | Out-Null; '
                     f'  Write-Output "Created"; '
                     f'}} catch {{ '
                     f'  Write-Error "Creation failed: $_"; exit 1; '
