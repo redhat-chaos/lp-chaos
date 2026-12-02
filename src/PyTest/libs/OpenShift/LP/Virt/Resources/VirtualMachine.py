@@ -35,7 +35,7 @@ def getDV(
     oc: OCcli,
     vmName: str,
     ns: str
-) -> str:
+) -> str | None:
     '''
     Get the DataVolume name backing a VirtualMachine's root volume.
 
@@ -60,7 +60,7 @@ def getPVC(
     oc: OCcli,
     dvName: str,
     ns: str
-) -> str:
+) -> str | None:
     '''
     Get the PersistentVolume name bound to a DataVolume's underlying PVC.
 
@@ -85,7 +85,7 @@ def getPVPoolImage(
     oc: OCcli,
     pvcName: str,
     ns: str
-) -> list[str]:
+) -> list[str] | None:
     '''
     Get the Ceph/CSI pool and image name backing a PersistentVolume.
 
