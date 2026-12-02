@@ -39,17 +39,37 @@ def getDV(
     '''
     Get the DataVolume name backing a VirtualMachine's root volume.
 
+    Resolves the root disk as the one with `bootOrder: 1` in
+    `spec.template.spec.domain.devices.disks`, then looks up the matching
+    volume (by disk name) to read its DataVolume name. A VM with multiple
+    disks/volumes (e.g. root plus data disks) is not assumed to list the
+    root volume first.
+
     :param oc:      CLI client for the target OpenShift cluster.
     :param vmName:  VirtualMachine resource name.
     :param ns:      Namespace containing the VirtualMachine.
 
     :return:        DataVolume name, or `None` if the lookup fails.
     '''
+    rootDisk = oc.Run(
+        'get',
+        'vm',
+        vmName,
+        o='jsonpath={.spec.template.spec.domain.devices.disks[?(@.bootOrder==1)].name}',
+        n=ns
+    )
+    if not rootDisk.success or not rootDisk.stdout.strip():
+        return None
+    diskName = rootDisk.stdout.strip()
     dv = oc.Run(
         'get',
         'vm',
         vmName,
-        o='jsonpath={.spec.template.spec.volumes[*].dataVolume.name}',
+        o=(
+            'jsonpath={.spec.template.spec.volumes[?(@.name=="'
+            f'{diskName}'
+            '")].dataVolume.name}'
+        ),
         n=ns
     )
     if dv.success:
