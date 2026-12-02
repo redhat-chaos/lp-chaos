@@ -90,7 +90,10 @@ class DiskSpdWorkload:
         diskspdUrl = self.cfg.diskspdUrl
         try:
             diskspdDir = self.winVM.EnsurePath(diskspdDir)
-            logs.info('Checking if DiskSpd already exists...')
+            if diskspdDir == None:
+                logs.error(f'Error while ensuring: "{diskspdDir}"')
+                return diskspdDir
+            logs.info('Checking if DiskSpd executable already exists...')
             result = self.vm.ssh.RunPowerShell(
                     f'Get-ChildItem -Path {diskspdDir} -Filter {diskspdExe} -Recurse -File'
                     f'| Select-Object -ExpandProperty FullName'
@@ -117,7 +120,7 @@ class DiskSpdWorkload:
 
             logs.info('Verifying DiskSpd executable...')
             result = self.vm.ssh.RunPowerShell(
-                f'Get-ChildItem -Path {diskspdDir}/amd64 -Filter {diskspdExe} -Recurse -File'
+                f'Get-ChildItem -Path "{diskspdDir}/amd64" -Filter "{diskspdExe}" -Recurse -File'
                 f'| Select-Object -ExpandProperty FullName'
             )
             if not result.success :
@@ -155,11 +158,10 @@ class DiskSpdWorkload:
         if not exePath:
             return False, "Download Failed"
 
-        diskspdLogs = self.winVM.EnsurePath(f"$env:HOMEDRIVE\\{run.taskName}")
-        diskspdVMScript = f"{diskspdLogs}\\{run.diskspdScript}"
-
+        diskspdLogs = self.winVM.EnsurePath(f'{run.diskspdDir}')
         if not diskspdLogs:
             return False, "Not able to ensure diskspd script path"
+        diskspdVMScript = f"{diskspdLogs}\\{run.diskspdScript}"
         logs.info(f'Ensured diskspd script path:{diskspdVMScript}')
         if not self.winVM.SendFile(
             sourceFilePath=localScriptPath,

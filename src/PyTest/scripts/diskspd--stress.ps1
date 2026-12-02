@@ -109,12 +109,12 @@ $SuccessCount = 0
 $FailureCount = 0
 $TotalElapsedSec = 0
 $LoopCondition = if ($Continuous) { { $true } } else { { $i -le $Iterations } }
+$i = 0
 
 if ($Continuous) {
     Write-Host "Starting continuous stress test mode..." -ForegroundColor Green
     Write-Host "Press Ctrl+C to stop the script" -ForegroundColor Yellow
     Write-Host ""
-    $i = 0
 }
 
 while ($Continuous -or ($i -lt $Iterations)) {
