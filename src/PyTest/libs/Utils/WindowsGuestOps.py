@@ -155,7 +155,7 @@ class WindowsGuestOps:
         '''
         if not self.TaskExists(taskName):
             logs.info(f'Task does not exist: {taskName}')
-            return False
+            return True
         logs.info(f'Stop and Unregister task: {taskName}')
         result = self.vm.ssh.RunPowerShell(
             f'Stop-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue; '
@@ -202,6 +202,42 @@ class WindowsGuestOps:
             return result.success and bool(result.stdout.strip())
         except Exception as error:
             logs.error(f'Failed to check process status {procName}: {error}')
+            return False
+
+    def StopProcessByCommandLine(self, procName: str, commandLineContains: str) -> bool:
+        '''
+        Stop only the process whose command line contains a given marker,
+        leaving other same-named processes alone.
+
+        :param procName:             Process name to match (e.g. 'diskspd.exe').
+        :param commandLineContains:  Substring that must appear in the
+                                     process's command line to identify it
+                                     as the targeted instance.
+        :return:
+            True if a matching process was stopped, or none was found
+            (nothing to stop counts as success); False on error.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                f'$procs = Get-CimInstance Win32_Process -Filter "Name = \'{procName}\'" | '
+                f'Where-Object {{ $_.CommandLine -like "*{commandLineContains}*" }}; '
+                f'if ($procs) {{ '
+                f'  $procs | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}; '
+                f'  Write-Output "Stopped"; '
+                f'}} else {{ '
+                f'  Write-Output "NotFound"; '
+                f'}}'
+            )
+            if not result.success:
+                logs.error(
+                    f'Failed to stop {procName} matching {commandLineContains!r}: '
+                    f'{result.stderr}'
+                )
+                return False
+            logs.info(f'{procName} matching {commandLineContains!r}: {result.stdout.strip()}')
+            return True
+        except Exception as error:
+            logs.error(f'Unexpected error stopping {procName}: {error}')
             return False
 
     def ResolvePath(self, destPath: str) -> str | None:
