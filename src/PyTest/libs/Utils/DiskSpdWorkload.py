@@ -13,6 +13,7 @@ from pathlib import PureWindowsPath
 import os
 from typing import Generator
 from uuid import uuid4
+import time
 
 from libs.OpenShift.LP.Virt.VM.VM import VM
 from libs.OpenShift.OCP.CLI.OC import OCcli
@@ -51,16 +52,18 @@ class DiskSpdWorkload:
         oc: OCcli,
         virtCtl: VirtCtlCLI,
         fxtCfg: NamedDict,
-        sshKeyPath: str | None = None,
     ) -> None:
         '''
         :param name:        VM name identifier.
         :param ns:          Kubernetes namespace.
         :param oc:          OCcli instance.
         :param virtCtl:     VirtCtlCLI instance.
-        :param fxtCfg:      Fixture configuration.
-        :param sshKeyPath:  Path to SSH private key (default: ~/.ssh/openshift-qe.pem).
+        :param fxtCfg:      Fixture configuration. SSH key is read from
+                            `fxtCfg.fxtInf.gstCfg.usrCrd.sshKey.prv`, falling
+                            back to `~/.ssh/openshift-qe.pem` if not set.
         '''
+        usrCrd = fxtCfg.fxtInf.gstCfg.get('usrCrd') or NamedDict()
+        sshKeyPath = usrCrd.get('sshKey', {}).get('prv')
         if sshKeyPath is None:
             sshKeyPath = str(Path.home() / '.ssh' / 'openshift-qe.pem')
         else:
@@ -71,7 +74,7 @@ class DiskSpdWorkload:
             ns=ns,
             oc=oc,
             virtCtl=virtCtl,
-            **(fxtCfg.fxtInf.gstCfg.usrCrd + {'sshKey': sshKeyPath}),
+            **(usrCrd + {'sshKey': sshKeyPath}),
         )
         self.winVM = WindowsGuestOps(self.vm)
         self.cfg = NamedDict(
@@ -91,7 +94,7 @@ class DiskSpdWorkload:
         diskspdUrl = self.cfg.diskspdUrl
         try:
             diskspdDir = self.winVM.EnsurePath(diskspdDir)
-            if diskspdDir == None:
+            if diskspdDir is None:
                 logs.error(f'Error while ensuring: "{diskspdDir}"')
                 return diskspdDir
             logs.info('Checking if DiskSpd executable already exists...')
@@ -183,6 +186,26 @@ class DiskSpdWorkload:
             return False, (result.stderr or '').strip() or 'Scheduler command failed'
         if (result.stdout or '').strip() != 'task-start-accepted':
             return False, f'Unexpected scheduler output: {result.stdout!r}'
+
+        pids = None
+        for _ in range(5):
+            pids = self.winVM.FindProcessIdsByCommandLine(
+                procName=self.cfg.diskspdExe,
+                commandLineContains=run.runId,
+            )
+            if pids:
+                break
+            if pids is None:
+                break  # lookup command itself failed; retrying won't help
+            time.sleep(1)  # task launched; diskspd.exe may not have started yet
+
+        if pids is None:
+            return False, f"Unable to verify diskspd process in guest"
+        if not pids:
+            return False, 'DiskSpd process did not start in guest'
+        if len(pids) > 1:
+            return False, f'Found {len(pids)} diskspd processes triggered, expected 1'
+        logs.info(f'Found diskspd process triggered pid: {pids}')
         return True, ''
 
     def _StopDiskSpd(self, run: _RunContext) -> bool:

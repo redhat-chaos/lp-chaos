@@ -20,7 +20,10 @@ class WorkloadContext(NamedTuple):
 
 def NewFxtCfg(**winStressOverrides: object) -> NamedDict:
     return NamedDict(
-        fxtInf=NamedDict(gstCfg=NamedDict(usrCrd=NamedDict(sshUsr='qa-usr'))),
+        fxtInf=NamedDict(gstCfg=NamedDict(usrCrd=NamedDict(
+            sshUsr='qa-usr',
+            sshKey=NamedDict(prv='/fake/id_ed25519', pub='/fake/id_ed25519.pub'),
+        ))),
         testPars=NamedDict(WinStress=NamedDict(**{
             'diskspdDir': '$env:HOMEDRIVE\\DiskSpd',
             'diskspdExe': 'diskspd.exe',
@@ -47,7 +50,6 @@ def NewRunContext(**overrides: object) -> MUT._RunContext:
 def NewWorkload(
     monkeypatch: pytest.MonkeyPatch,
     fxtCfg: NamedDict | None = None,
-    sshKeyPath: str | None = None,
 ) -> WorkloadContext:
     vm = mock.Mock(name='vm')
     vm.ssh = mock.Mock(name='ssh')
@@ -64,7 +66,6 @@ def NewWorkload(
         oc=mock.Mock(name='oc'),
         virtCtl=mock.Mock(name='virtCtl'),
         fxtCfg=fxtCfg,
-        **({'sshKeyPath': sshKeyPath} if (sshKeyPath is not None) else {}),
     )
     return WorkloadContext(workload, vm, winVM, workload.cfg)
 
@@ -74,24 +75,53 @@ def Workload(monkeypatch: pytest.MonkeyPatch) -> WorkloadContext:
     return NewWorkload(monkeypatch)
 
 
-def test_Init_DefaultSSHKeyUsesHomeDirectory(
+def test_Init_UsesSSHKeyFromFxtCfgWhenProvided(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    ctx = NewWorkload(monkeypatch)
+    fxtCfg = NamedDict(
+        fxtInf=NamedDict(gstCfg=NamedDict(usrCrd=NamedDict(
+            sshUsr='qa-usr',
+            sshKey=NamedDict(prv='~/custom-key.pem', pub='~/custom-key.pub'),
+        ))),
+        testPars=NamedDict(WinStress=NamedDict()),
+    )
 
-    expectedKey = str(Path.home() / '.ssh' / 'openshift-qe.pem')
+    ctx = NewWorkload(monkeypatch, fxtCfg=fxtCfg)
+
+    expectedKey = os.path.expanduser('~/custom-key.pem')
     assert (MUT.VM.call_args.kwargs['sshKey'] == expectedKey)
     assert (MUT.VM.call_args.kwargs['sshUsr'] == 'qa-usr')
     assert (ctx.vm is MUT.VM.return_value)
 
 
-def test_Init_ExpandsProvidedSSHKeyPath(
+def test_Init_DefaultSSHKeyUsesHomeDirectoryWhenSshKeyMissing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    NewWorkload(monkeypatch, sshKeyPath='~/custom-key.pem')
+    fxtCfg = NamedDict(
+        fxtInf=NamedDict(gstCfg=NamedDict(usrCrd=NamedDict(sshUsr='qa-usr'))),
+        testPars=NamedDict(WinStress=NamedDict()),
+    )
 
-    expectedKey = os.path.expanduser('~/custom-key.pem')
+    NewWorkload(monkeypatch, fxtCfg=fxtCfg)
+
+    expectedKey = str(Path.home() / '.ssh' / 'openshift-qe.pem')
     assert (MUT.VM.call_args.kwargs['sshKey'] == expectedKey)
+    assert (MUT.VM.call_args.kwargs['sshUsr'] == 'qa-usr')
+
+
+def test_Init_DefaultSSHKeyUsesHomeDirectoryWhenUsrCrdMissing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fxtCfg = NamedDict(
+        fxtInf=NamedDict(gstCfg=NamedDict()),
+        testPars=NamedDict(WinStress=NamedDict()),
+    )
+
+    NewWorkload(monkeypatch, fxtCfg=fxtCfg)
+
+    expectedKey = str(Path.home() / '.ssh' / 'openshift-qe.pem')
+    assert (MUT.VM.call_args.kwargs['sshKey'] == expectedKey)
+    assert ('sshUsr' not in MUT.VM.call_args.kwargs)
 
 
 def test_Init_PassesInjectedOCAndVirtCtlAndNsStraightToVM(
@@ -310,6 +340,7 @@ def test__StartDiskSpd_ReturnsResultFromRegisterAndStartTask(
     workload.winVM.RegisterAndStartTask.return_value = CmdRes(
         stdout, stderr, (0 if success else 1), success,
     )
+    workload.winVM.FindProcessIdsByCommandLine.return_value = ['4242']
     diskspdVMScript = f'{diskspdLogs}\\{run.diskspdScript}'
     expectedArgs = f'-DiskSpdExePath `"{exePath}`" -TestBaseDir `"{diskspdLogs}`" '
     expectedArgs = (
@@ -333,6 +364,13 @@ def test__StartDiskSpd_ReturnsResultFromRegisterAndStartTask(
         scriptPath=diskspdVMScript,
         args=expectedArgs,
     )
+    if success:
+        workload.winVM.FindProcessIdsByCommandLine.assert_called_once_with(
+            procName=workload.cfg.diskspdExe,
+            commandLineContains=run.runId,
+        )
+    else:
+        workload.winVM.FindProcessIdsByCommandLine.assert_not_called()
 
 
 def test__StartDiskSpd_ReturnsFalseWhenSchedulerOutputUnexpected(
@@ -356,6 +394,92 @@ def test__StartDiskSpd_ReturnsFalseWhenSchedulerOutputUnexpected(
     assert (result == (
         False, "Unexpected scheduler output: 'unexpected-output\\n'",
     ))
+
+
+def _MockDiskSpdStartedUpToVerification(workload: WorkloadContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        workload.workload, '_EnsureDiskSpdInstalled',
+        mock.Mock(return_value='C:\\Tools\\stress-tool.exe'),
+    )
+    workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd\\Logs'
+    workload.winVM.SendFile.return_value = True
+    workload.winVM.RegisterAndStartTask.return_value = CmdRes(
+        'task-start-accepted\n', '', 0, True,
+    )
+
+
+def test__StartDiskSpd_ReturnsFalseWhenProcessLookupFails(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _MockDiskSpdStartedUpToVerification(workload, monkeypatch)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+    workload.winVM.FindProcessIdsByCommandLine.return_value = None
+
+    result = workload.workload._StartDiskSpd(
+        NewRunContext(), Path('/local/diskspd--stress.ps1'),
+    )
+
+    assert (result == (False, 'Unable to verify diskspd process in guest'))
+    workload.winVM.FindProcessIdsByCommandLine.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test__StartDiskSpd_ReturnsFalseWhenProcessNeverStarts(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _MockDiskSpdStartedUpToVerification(workload, monkeypatch)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+    workload.winVM.FindProcessIdsByCommandLine.return_value = []
+
+    result = workload.workload._StartDiskSpd(
+        NewRunContext(), Path('/local/diskspd--stress.ps1'),
+    )
+
+    assert (result == (False, 'DiskSpd process did not start in guest'))
+    assert (workload.winVM.FindProcessIdsByCommandLine.call_count == 5)
+    assert (sleep.call_count == 5)
+
+
+def test__StartDiskSpd_ReturnsFalseWhenMultipleProcessesFound(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _MockDiskSpdStartedUpToVerification(workload, monkeypatch)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+    workload.winVM.FindProcessIdsByCommandLine.return_value = ['1234', '5678']
+
+    result = workload.workload._StartDiskSpd(
+        NewRunContext(), Path('/local/diskspd--stress.ps1'),
+    )
+
+    assert (result == (
+        False, 'Found 2 diskspd processes triggered, expected 1',
+    ))
+    workload.winVM.FindProcessIdsByCommandLine.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test__StartDiskSpd_RetriesUntilProcessFound(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _MockDiskSpdStartedUpToVerification(workload, monkeypatch)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+    workload.winVM.FindProcessIdsByCommandLine.side_effect = [[], [], ['4242']]
+
+    result = workload.workload._StartDiskSpd(
+        NewRunContext(), Path('/local/diskspd--stress.ps1'),
+    )
+
+    assert (result == (True, ''))
+    assert (workload.winVM.FindProcessIdsByCommandLine.call_count == 3)
+    assert (sleep.call_count == 2)
 
 
 def test__StopDiskSpd_DelegatesToStopProcessByCommandLineUsingRunId(
