@@ -26,6 +26,7 @@ logs = logging.getLogger(__name__)
 @dataclasses.dataclass(frozen=True)
 class _RunContext:
     '''Per-run identifiers, generated fresh by each `RunDiskSpd()` call.'''
+    runId: str
     taskName: str
     diskspdScript: str
     diskspdDir: str
@@ -184,21 +185,22 @@ class DiskSpdWorkload:
             return False, f'Unexpected scheduler output: {result.stdout!r}'
         return True, ''
 
-    def _StopDiskSpd(self) -> bool:
+    def _StopDiskSpd(self, run: _RunContext) -> bool:
         '''
-        Stop the running DiskSpd process, if any.
+        Stop this run's DiskSpd process, if any.
 
-        :return:    True if DiskSpd was running and was stopped; False if it
-                    was not running, or if stopping it failed.
+        Identifies the process by this run's unique run ID embedded in its
+        command line (via the per-run test file path), so concurrent runs
+        on the same VM are never affected by each other's cleanup.
+
+        :param run: Per-run identifiers from `RunDiskSpd()`.
+        :return:    True if this run's process was stopped, or was not
+                    running (nothing to stop); False on error.
         '''
-        res = self.winVM.IsProcRunning(procName=self.cfg.diskspdExe)
-        logs.info(f'Result: {res}')
-        if not self.winVM.IsProcRunning(procName=self.cfg.diskspdExe):
-            logs.warning(f'Process diskspd is not found running')
-            return False
-        logs.info(f'Process diskspd is found running, stopping...')
-        result = self.winVM.StopProcess(procName=self.cfg.diskspdExe)
-        return result
+        return self.winVM.StopProcessByCommandLine(
+            procName=self.cfg.diskspdExe,
+            commandLineContains=run.runId,
+        )
 
     def _DeleteDiskSpdTask(self, run: _RunContext) -> bool:
         '''
@@ -234,6 +236,7 @@ class DiskSpdWorkload:
         '''
         runId = uuid4().hex[:8]
         run = _RunContext(
+            runId=runId,
             taskName=f'{self.cfg.taskName}-{runId}',
             diskspdScript=f'{Path(self.cfg.diskspdScript).stem}-{runId}.ps1',
             diskspdDir=f'{self.cfg.diskspdDir}-{runId}',
@@ -249,7 +252,7 @@ class DiskSpdWorkload:
         finally:
             for operation, cleanup in (
                 ('delete DiskSpd task', lambda: self._DeleteDiskSpdTask(run)),
-                ('stop DiskSpd', self._StopDiskSpd),
+                ('stop DiskSpd', lambda: self._StopDiskSpd(run)),
                 ('clean up DiskSpd directory', lambda: self._CleanupDiskSpd(run)),
             ):
                 try:

@@ -96,23 +96,57 @@ def test_Create_PropagatesCreationFailure() -> None:
     )
 
 
-def test_GetDV_ReturnsStrippedDataVolumeNameOnSuccess() -> None:
+def test_GetDV_ResolvesRootDiskAmongMultipleDisksAndReturnsItsDataVolume() -> None:
     oc = mock.Mock(name='oc')
-    oc.Run.return_value = CmdRes('my-dv\n', '', 0, True)
+    rootDiskFound = CmdRes('dv-root\n', '', 0, True)
+    dvFound = CmdRes('dv-root\n', '', 0, True)
+    oc.Run.side_effect = [rootDiskFound, dvFound]
 
-    assert (MUT.getDV(oc, 'my-vm', 'my-ns') == 'my-dv')
-    oc.Run.assert_called_once_with(
-        'get', 'vm', 'my-vm',
-        o='jsonpath={.spec.template.spec.volumes[*].dataVolume.name}',
-        n='my-ns',
-    )
+    assert (MUT.getDV(oc, 'my-vm', 'my-ns') == 'dv-root')
+    assert (oc.Run.call_args_list == [
+        mock.call(
+            'get', 'vm', 'my-vm',
+            o=(
+                'jsonpath={.spec.template.spec.domain.devices.disks'
+                '[?(@.bootOrder==1)].name}'
+            ),
+            n='my-ns',
+        ),
+        mock.call(
+            'get', 'vm', 'my-vm',
+            o=(
+                'jsonpath={.spec.template.spec.volumes'
+                '[?(@.name=="dv-root")].dataVolume.name}'
+            ),
+            n='my-ns',
+        ),
+    ])
 
 
-def test_GetDV_ReturnsNoneWhenCommandFails() -> None:
+def test_GetDV_ReturnsNoneWhenRootDiskLookupFails() -> None:
     oc = mock.Mock(name='oc')
     oc.Run.return_value = CmdRes('', 'boom', 1, False)
 
     assert (MUT.getDV(oc, 'my-vm', 'my-ns') is None)
+    oc.Run.assert_called_once()
+
+
+def test_GetDV_ReturnsNoneWhenNoDiskHasBootOrderOne() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('', '', 0, True)
+
+    assert (MUT.getDV(oc, 'my-vm', 'my-ns') is None)
+    oc.Run.assert_called_once()
+
+
+def test_GetDV_ReturnsNoneWhenDataVolumeLookupFails() -> None:
+    oc = mock.Mock(name='oc')
+    rootDiskFound = CmdRes('dv-root\n', '', 0, True)
+    dvFailed = CmdRes('', 'boom', 1, False)
+    oc.Run.side_effect = [rootDiskFound, dvFailed]
+
+    assert (MUT.getDV(oc, 'my-vm', 'my-ns') is None)
+    assert (oc.Run.call_count == 2)
 
 
 def test_GetPVC_ReturnsStrippedPersistentVolumeNameOnSuccess() -> None:

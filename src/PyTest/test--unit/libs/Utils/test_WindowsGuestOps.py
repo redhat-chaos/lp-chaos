@@ -335,6 +335,56 @@ def test_IsProcRunning_ReturnsFalseOnUnexpectedException(
     assert (guestOps.guestOps.IsProcRunning('diskspd.exe') is False)
 
 
+def test_StopProcessByCommandLine_StopsOnlyMatchingProcess(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('Stopped\n', '', 0, True)
+
+    assert (
+        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is True
+    )
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        '$procs = Get-CimInstance Win32_Process -Filter "Name = \'diskspd.exe\'" | '
+        'Where-Object { $_.CommandLine -like "*aabbccdd*" }; '
+        'if ($procs) { '
+        '  $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; '
+        '  Write-Output "Stopped"; '
+        '} else { '
+        '  Write-Output "NotFound"; '
+        '}',
+    )
+
+
+def test_StopProcessByCommandLine_ReturnsTrueWhenNoMatchFound(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('NotFound\n', '', 0, True)
+
+    assert (
+        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is True
+    )
+
+
+def test_StopProcessByCommandLine_ReturnsFalseWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (
+        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is False
+    )
+
+
+def test_StopProcessByCommandLine_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (
+        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is False
+    )
+
+
 def test_ResolvePath_ReturnsExpandedPath(guestOps: GuestOpsContext) -> None:
     guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('C:\\DiskSpd\n', '', 0, True)
 

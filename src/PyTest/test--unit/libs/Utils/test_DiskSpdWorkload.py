@@ -36,6 +36,7 @@ def NewFxtCfg(**winStressOverrides: object) -> NamedDict:
 
 def NewRunContext(**overrides: object) -> MUT._RunContext:
     return MUT._RunContext(**{
+        'runId': 'aabbccdd',
         'taskName': 'DiskSpd-aabbccdd',
         'diskspdScript': 'diskspd--stress-aabbccdd.ps1',
         'diskspdDir': '$env:HOMEDRIVE\\DiskSpd-aabbccdd',
@@ -218,6 +219,15 @@ def test__EnsureDiskSpdInstalled_ReturnsNoneWhenFinalTestPathFalse(
     assert (workload.workload._EnsureDiskSpdInstalled(NewRunContext()) is None)
 
 
+def test__EnsureDiskSpdInstalled_ReturnsNoneWhenEnsurePathFails(
+    workload: WorkloadContext,
+) -> None:
+    workload.winVM.EnsurePath.return_value = None
+
+    assert (workload.workload._EnsureDiskSpdInstalled(NewRunContext()) is None)
+    workload.vm.ssh.RunPowerShell.assert_not_called()
+
+
 def test__EnsureDiskSpdInstalled_ReturnsNoneOnUnexpectedException(
     workload: WorkloadContext,
 ) -> None:
@@ -348,25 +358,25 @@ def test__StartDiskSpd_ReturnsFalseWhenSchedulerOutputUnexpected(
     ))
 
 
-def test__StopDiskSpd_ReturnsFalseWhenProcessNotRunning(
+def test__StopDiskSpd_DelegatesToStopProcessByCommandLineUsingRunId(
     workload: WorkloadContext,
 ) -> None:
-    workload.winVM.IsProcRunning.return_value = False
+    workload.winVM.StopProcessByCommandLine.return_value = True
+    run = NewRunContext()
 
-    assert (workload.workload._StopDiskSpd() is False)
-    workload.winVM.IsProcRunning.assert_called_with(procName=workload.cfg.diskspdExe)
-    workload.winVM.StopProcess.assert_not_called()
+    assert (workload.workload._StopDiskSpd(run) is True)
+    workload.winVM.StopProcessByCommandLine.assert_called_once_with(
+        procName=workload.cfg.diskspdExe,
+        commandLineContains=run.runId,
+    )
 
 
-def test__StopDiskSpd_StopsProcessWhenRunning(
+def test__StopDiskSpd_ReturnsFalseWhenStopFails(
     workload: WorkloadContext,
 ) -> None:
-    workload.winVM.IsProcRunning.return_value = True
-    workload.winVM.StopProcess.return_value = True
+    workload.winVM.StopProcessByCommandLine.return_value = False
 
-    assert (workload.workload._StopDiskSpd() is True)
-    workload.winVM.IsProcRunning.assert_called_with(procName=workload.cfg.diskspdExe)
-    workload.winVM.StopProcess.assert_called_once_with(procName=workload.cfg.diskspdExe)
+    assert (workload.workload._StopDiskSpd(NewRunContext()) is False)
 
 
 def test__DeleteDiskSpdTask_DelegatesToWinVM(workload: WorkloadContext) -> None:
@@ -431,7 +441,7 @@ def test_RunDiskSpd_YieldsSelfAndCleansUpOnSuccess(
 
     (run, calledScriptPath) = startDiskSpd.call_args.args
     assert (calledScriptPath == scriptPath)
-    stopDiskSpd.assert_called_once_with()
+    stopDiskSpd.assert_called_once_with(run)
     deleteTask.assert_called_once_with(run)
     cleanupDiskSpd.assert_called_once_with(run)
 
@@ -454,7 +464,7 @@ def test_RunDiskSpd_RaisesRuntimeErrorWhenStartFailsButStillCleansUp(
         with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
             pass
 
-    stopDiskSpd.assert_called_once_with()
+    stopDiskSpd.assert_called_once_with(mock.ANY)
     deleteTask.assert_called_once_with(mock.ANY)
     cleanupDiskSpd.assert_called_once_with(mock.ANY)
 
@@ -479,7 +489,7 @@ def test_RunDiskSpd_CleansUpAndPropagatesExceptionInsideWithBlock(
             raise error
 
     assert (raised.value is error)
-    stopDiskSpd.assert_called_once_with()
+    stopDiskSpd.assert_called_once_with(mock.ANY)
     deleteTask.assert_called_once_with(mock.ANY)
     cleanupDiskSpd.assert_called_once_with(mock.ANY)
 
