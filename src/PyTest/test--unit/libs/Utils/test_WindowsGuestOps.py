@@ -335,50 +335,133 @@ def test_IsProcRunning_ReturnsFalseOnUnexpectedException(
     assert (guestOps.guestOps.IsProcRunning('diskspd.exe') is False)
 
 
-def test_StopProcessByCommandLine_StopsOnlyMatchingProcess(
+def test_FindProcessIdsByCommandLine_ReturnsMatchingPids(
     guestOps: GuestOpsContext,
 ) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('Stopped\n', '', 0, True)
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('1234\n5678\n', '', 0, True)
 
-    assert (
-        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is True
-    )
+    result = guestOps.guestOps.FindProcessIdsByCommandLine('diskspd.exe', 'aabbccdd')
+
+    assert (result == ['1234', '5678'])
     guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
-        '$procs = Get-CimInstance Win32_Process -Filter "Name = \'diskspd.exe\'" | '
-        'Where-Object { $_.CommandLine -like "*aabbccdd*" }; '
-        'if ($procs) { '
-        '  $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; '
-        '  Write-Output "Stopped"; '
-        '} else { '
-        '  Write-Output "NotFound"; '
-        '}',
+        'Get-CimInstance Win32_Process -Filter "Name = \'diskspd.exe\'" | '
+        'Where-Object { $_.CommandLine -like "*aabbccdd*" } | '
+        'Select-Object -ExpandProperty ProcessId',
     )
 
 
-def test_StopProcessByCommandLine_ReturnsTrueWhenNoMatchFound(
+def test_FindProcessIdsByCommandLine_ReturnsEmptyListWhenNoMatch(
     guestOps: GuestOpsContext,
 ) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('NotFound\n', '', 0, True)
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
 
     assert (
-        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is True
+        guestOps.guestOps.FindProcessIdsByCommandLine('diskspd.exe', 'aabbccdd') == []
     )
 
 
-def test_StopProcessByCommandLine_ReturnsFalseWhenCommandFails(
+def test_FindProcessIdsByCommandLine_ReturnsNoneWhenCommandFails(
     guestOps: GuestOpsContext,
 ) -> None:
     guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (
+        guestOps.guestOps.FindProcessIdsByCommandLine('diskspd.exe', 'aabbccdd') is None
+    )
+
+
+def test_FindProcessIdsByCommandLine_ReturnsNoneOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (
+        guestOps.guestOps.FindProcessIdsByCommandLine('diskspd.exe', 'aabbccdd') is None
+    )
+
+
+def test_StopProcessById_ReturnsTrueOnSuccess(guestOps: GuestOpsContext) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.StopProcessById('1234') is True)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'Stop-Process -Id 1234 -Force -ErrorAction SilentlyContinue',
+    )
+
+
+def test_StopProcessById_ReturnsFalseWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.StopProcessById('1234') is False)
+
+
+def test_StopProcessById_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.StopProcessById('1234') is False)
+
+
+def test_StopProcessByCommandLine_ReturnsFalseWhenLookupFails(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        guestOps.guestOps, 'FindProcessIdsByCommandLine', mock.Mock(return_value=None),
+    )
 
     assert (
         guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is False
     )
 
 
-def test_StopProcessByCommandLine_ReturnsFalseOnUnexpectedException(
+def test_StopProcessByCommandLine_ReturnsTrueWhenNoMatchFound(
     guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+    monkeypatch.setattr(
+        guestOps.guestOps, 'FindProcessIdsByCommandLine', mock.Mock(return_value=[]),
+    )
+    stopProcessById = mock.Mock()
+    monkeypatch.setattr(guestOps.guestOps, 'StopProcessById', stopProcessById)
+
+    assert (
+        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is True
+    )
+    stopProcessById.assert_not_called()
+
+
+def test_StopProcessByCommandLine_StopsEachMatchingPid(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        guestOps.guestOps, 'FindProcessIdsByCommandLine',
+        mock.Mock(return_value=['1234', '5678']),
+    )
+    stopProcessById = mock.Mock(return_value=True)
+    monkeypatch.setattr(guestOps.guestOps, 'StopProcessById', stopProcessById)
+
+    assert (
+        guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is True
+    )
+    assert (stopProcessById.call_args_list == [mock.call('1234'), mock.call('5678')])
+
+
+def test_StopProcessByCommandLine_ReturnsFalseWhenAnyStopFails(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        guestOps.guestOps, 'FindProcessIdsByCommandLine',
+        mock.Mock(return_value=['1234', '5678']),
+    )
+    monkeypatch.setattr(
+        guestOps.guestOps, 'StopProcessById', mock.Mock(side_effect=[True, False]),
+    )
 
     assert (
         guestOps.guestOps.StopProcessByCommandLine('diskspd.exe', 'aabbccdd') is False

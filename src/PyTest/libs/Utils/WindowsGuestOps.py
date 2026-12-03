@@ -204,6 +204,57 @@ class WindowsGuestOps:
             logs.error(f'Failed to check process status {procName}: {error}')
             return False
 
+    def FindProcessIdsByCommandLine(
+        self, procName: str, commandLineContains: str,
+    ) -> list[str] | None:
+        '''
+        Find process IDs for a named process whose command line contains a
+        given marker.
+
+        :param procName:             Process name to match (e.g. 'diskspd.exe').
+        :param commandLineContains:  Substring that must appear in the
+                                     process's command line.
+        :return:
+            List of matching process IDs (empty if none found); `None` if
+            the lookup command itself failed.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                f'Get-CimInstance Win32_Process -Filter "Name = \'{procName}\'" | '
+                f'Where-Object {{ $_.CommandLine -like "*{commandLineContains}*" }} | '
+                f'Select-Object -ExpandProperty ProcessId'
+            )
+            if not result.success:
+                logs.error(
+                    f'Failed to look up {procName} matching {commandLineContains!r}: '
+                    f'{result.stderr}'
+                )
+                return None
+            return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        except Exception as error:
+            logs.error(f'Unexpected error finding {procName}: {error}')
+            return None
+
+    def StopProcessById(self, pid: str) -> bool:
+        '''
+        Forcibly stop a single process by ID.
+
+        :param pid:     Process ID to stop.
+        :return:        True if stopped, or already gone; False on error.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                f'Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue'
+            )
+            if not result.success:
+                logs.error(f'Failed to stop process {pid}: {result.stderr}')
+                return False
+            logs.info(f'Process {pid} stopped')
+            return True
+        except Exception as error:
+            logs.error(f'Unexpected error stopping process {pid}: {error}')
+            return False
+
     def StopProcessByCommandLine(self, procName: str, commandLineContains: str) -> bool:
         '''
         Stop only the process whose command line contains a given marker,
@@ -214,31 +265,16 @@ class WindowsGuestOps:
                                      process's command line to identify it
                                      as the targeted instance.
         :return:
-            True if a matching process was stopped, or none was found
+            True if all matching processes were stopped, or none was found
             (nothing to stop counts as success); False on error.
         '''
-        try:
-            result = self.vm.ssh.RunPowerShell(
-                f'$procs = Get-CimInstance Win32_Process -Filter "Name = \'{procName}\'" | '
-                f'Where-Object {{ $_.CommandLine -like "*{commandLineContains}*" }}; '
-                f'if ($procs) {{ '
-                f'  $procs | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}; '
-                f'  Write-Output "Stopped"; '
-                f'}} else {{ '
-                f'  Write-Output "NotFound"; '
-                f'}}'
-            )
-            if not result.success:
-                logs.error(
-                    f'Failed to stop {procName} matching {commandLineContains!r}: '
-                    f'{result.stderr}'
-                )
-                return False
-            logs.info(f'{procName} matching {commandLineContains!r}: {result.stdout.strip()}')
-            return True
-        except Exception as error:
-            logs.error(f'Unexpected error stopping {procName}: {error}')
+        pids = self.FindProcessIdsByCommandLine(procName, commandLineContains)
+        if pids is None:
             return False
+        if not pids:
+            logs.info(f'No {procName} process matching {commandLineContains!r} found')
+            return True
+        return all(self.StopProcessById(pid) for pid in pids)
 
     def ResolvePath(self, destPath: str) -> str | None:
         # Expand environment variables in destination path
