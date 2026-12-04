@@ -1,8 +1,13 @@
 '''OpenShift Virtualization VirtualMachine resource handler.'''
 from typing import Any, Optional
+import json
+import logging
+import time
 
 from libs.OpenShift.OCP.CLI.OC import OCcli
 from libs.OpenShift.OCP.Resources import OwnInf, ResCfg, _ResCreate, _ValResCfg
+
+logs = logging.getLogger(__name__)
 
 
 def Create(
@@ -122,8 +127,83 @@ def getPVPoolImage(
         'pv',
         pvcName,
         o='jsonpath={.spec.csi.volumeAttributes.pool},{.spec.csi.volumeAttributes.imageName}',
-        n='vm-test'
+        n=ns
     )
     if poolImage.success:
        return poolImage.stdout.strip().split(',')
     return None
+
+def getVMReadyStatus(
+    oc: OCcli,
+    vmName: str,
+    ns: str
+) -> bool | None:
+    '''
+    Get a VirtualMachine's `Ready` condition status as a real bool.
+
+    Kubernetes conditions always carry `status` as the string `"True"`,
+    `"False"`, or `"Unknown"` — this normalizes that into a Python bool
+    (or `None` for `"Unknown"`/a missing condition/a failed lookup).
+
+    :param oc:      CLI client for the target OpenShift cluster.
+    :param vmName:  VirtualMachine resource name.
+    :param ns:      Namespace containing the VirtualMachine.
+
+    :return:        True/False for a known Ready status; `None` otherwise.
+    '''
+    vmStatus = oc.Run(
+        'get',
+        'vm',
+        vmName,
+        o='jsonpath={.status.conditions[?(@.type=="Ready")]}',
+        n=ns
+    )
+    if not vmStatus.success:
+       return None
+    details = vmStatus.stdout.strip()
+    if details is None:
+        return None
+    rawStatus = json.loads(details).get('status')
+    if rawStatus == 'True':
+        return True
+    if rawStatus == 'False':
+        return False
+    return None  # e.g. "Unknown", or condition missing entirely
+
+
+def waitUntilRebooted(
+    oc: OCcli,
+    vmName: str,
+    ns: str,
+    attempts: int = 20,
+    pollIntervalSec: int = 20,
+) -> bool:
+    '''
+    Wait for a VM to go through a full not-ready/ready cycle after a reboot.
+
+    Polls the `Ready` condition, first waiting to see it go `False`
+    (confirming the reboot actually started), then waiting for it to go
+    `True` again (confirming the guest came back up).
+
+    :param oc:               CLI client for the target OpenShift cluster.
+    :param vmName:           VirtualMachine resource name.
+    :param ns:               Namespace containing the VirtualMachine.
+    :param attempts:         Maximum number of polls.
+    :param pollIntervalSec:  Seconds to wait between polls.
+
+    :return:
+        True if the full not-ready -> ready cycle was observed; False if
+        it wasn't within `attempts`.
+    '''
+    rebootDetected = False
+    for _ in range(attempts):
+        status = getVMReadyStatus(oc=oc, vmName=vmName, ns=ns)
+        if not rebootDetected:
+            if status is False:
+                logs.info('Reboot detected, status turned False: %s', status)
+                rebootDetected = True
+        elif status is True:
+            logs.info('VM ready again after reboot, status turned True: %s', status)
+            return True
+        time.sleep(pollIntervalSec)
+    return False
