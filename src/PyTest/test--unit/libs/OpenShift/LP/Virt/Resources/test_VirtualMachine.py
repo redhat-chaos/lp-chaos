@@ -179,7 +179,7 @@ def test_GetPVPoolImage_ReturnsPoolAndImageNameOnSuccess() -> None:
             'jsonpath={.spec.csi.volumeAttributes.pool},'
             '{.spec.csi.volumeAttributes.imageName}'
         ),
-        n='vm-test',
+        n='my-ns',
     )
 
 
@@ -188,3 +188,85 @@ def test_GetPVPoolImage_ReturnsNoneWhenCommandFails() -> None:
     oc.Run.return_value = CmdRes('', 'boom', 1, False)
 
     assert (MUT.getPVPoolImage(oc, 'my-pv', 'my-ns') is None)
+
+
+@pytest.mark.parametrize('rawStatus,expected', [
+    ('True', True),
+    ('False', False),
+    ('Unknown', None),
+])
+def test_GetVMReadyStatus_NormalizesConditionStringToBool(
+    rawStatus: str,
+    expected: bool | None,
+) -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes(f'{{"status": "{rawStatus}"}}\n', '', 0, True)
+
+    assert (MUT.getVMReadyStatus(oc, 'my-vm', 'my-ns') is expected)
+    oc.Run.assert_called_once_with(
+        'get', 'vm', 'my-vm',
+        o='jsonpath={.status.conditions[?(@.type=="Ready")]}',
+        n='my-ns',
+    )
+
+
+def test_GetVMReadyStatus_ReturnsNoneWhenCommandFails() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (MUT.getVMReadyStatus(oc, 'my-vm', 'my-ns') is None)
+
+
+def test_WaitUntilRebooted_ReturnsTrueWhenFullCycleObserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    getVMReadyStatus = mock.Mock(side_effect=[True, False, False, True])
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT, 'getVMReadyStatus', getVMReadyStatus)
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+
+    result = MUT.waitUntilRebooted(
+        oc=mock.sentinel.oc, vmName='my-vm', ns='my-ns',
+        attempts=10, pollIntervalSec=1,
+    )
+
+    assert (result is True)
+    assert (getVMReadyStatus.call_count == 4)
+    assert (sleep.call_args_list == [mock.call(1)] * 3)
+    for call in getVMReadyStatus.call_args_list:
+        assert (call == mock.call(oc=mock.sentinel.oc, vmName='my-vm', ns='my-ns'))
+
+
+def test_WaitUntilRebooted_ReturnsFalseWhenNeverGoesReadyAgain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    getVMReadyStatus = mock.Mock(return_value=False)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT, 'getVMReadyStatus', getVMReadyStatus)
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+
+    result = MUT.waitUntilRebooted(
+        oc=mock.sentinel.oc, vmName='my-vm', ns='my-ns',
+        attempts=3, pollIntervalSec=1,
+    )
+
+    assert (result is False)
+    assert (getVMReadyStatus.call_count == 3)
+    assert (sleep.call_count == 3)
+
+
+def test_WaitUntilRebooted_ReturnsFalseWhenRebootNeverDetected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    getVMReadyStatus = mock.Mock(return_value=True)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT, 'getVMReadyStatus', getVMReadyStatus)
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+
+    result = MUT.waitUntilRebooted(
+        oc=mock.sentinel.oc, vmName='my-vm', ns='my-ns',
+        attempts=3, pollIntervalSec=1,
+    )
+
+    assert (result is False)
+    assert (getVMReadyStatus.call_count == 3)

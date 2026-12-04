@@ -818,3 +818,49 @@ def test_RemoveDirectory_ReturnsFalseOnUnexpectedException(
     guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
 
     assert (guestOps.guestOps.RemoveDirectory('C:\\DiskSpd') is False)
+
+
+def test_Reboot_ReturnsTrueOnSuccess(guestOps: GuestOpsContext) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.Reboot() is True)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'Restart-Computer -Force -Confirm:$false',
+    )
+
+
+def test_Reboot_ReturnsFalseWhenCommandFails(guestOps: GuestOpsContext) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.Reboot() is False)
+
+
+def test_Reboot_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.Reboot() is False)
+
+
+def test_EnableVerifier_ReturnsTrueOnSuccess(guestOps: GuestOpsContext) -> None:
+    guestOps.vm.ssh.RunShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.EnableVerifier() is True)
+    guestOps.vm.ssh.RunShell.assert_called_once_with('verifier /standard /all')
+
+
+def test_EnableVerifier_ReturnsFalseWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.EnableVerifier() is False)
+
+
+def test_EnableVerifier_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.EnableVerifier() is False)
