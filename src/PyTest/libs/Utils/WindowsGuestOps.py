@@ -451,3 +451,41 @@ class WindowsGuestOps:
         except Exception as error:
             logs.error(f'Unexpected error while deleting directory {destPath}: {error}')
             return False
+
+    def Reboot(self) -> bool:
+        '''
+        Forcibly restart the Windows guest, without waiting for it to come
+        back up.
+
+        :return:    True if the restart command was accepted; False on error.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                'Restart-Computer -Force -Confirm:$false'
+            )
+            if not result.success:
+                logs.error(f'Failed to reboot: {result.stderr}')
+                return False
+            return True
+        except Exception as error:
+            logs.error(f'Unexpected error while rebooting the guest: {error}')
+            return False
+
+    def EnableVerifier(self) -> bool:
+        '''
+        Enable Windows Driver Verifier with standard checks on all drivers.
+
+        Runs `verifier /standard /all`; takes effect after the guest's
+        next reboot.
+
+        :return:    True if the command succeeded; False on error.
+        '''
+        try:
+            result = self.vm.ssh.RunShell('verifier /standard /all')
+            if not result.success:
+                logs.error('Failed to enable verifier %s', {result.stderr})
+                return False
+            return True
+        except Exception as error:
+            logs.error(f'Unexpected error while enabling verifier in the guest: {error}')
+            return False
