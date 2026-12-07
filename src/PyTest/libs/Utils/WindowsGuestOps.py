@@ -244,7 +244,7 @@ class WindowsGuestOps:
         '''
         try:
             result = self.vm.ssh.RunPowerShell(
-                f'Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue'
+                f'Stop-Process -Id {pid} -Force -ErrorAction Stop'
             )
             if not result.success:
                 logs.error(f'Failed to stop process {pid}: {result.stderr}')
@@ -488,4 +488,28 @@ class WindowsGuestOps:
             return True
         except Exception as error:
             logs.error(f'Unexpected error while enabling verifier in the guest: {error}')
+            return False
+
+    def IsVerifierEnabled(self) -> bool:
+        '''
+        Check whether Windows Driver Verifier is configured with the
+        expected Standard flags (as set by `EnableVerifier()`'s `/standard`
+        option).
+
+        Runs `verifier /querysettings`, which reports Verifier's persisted
+        configuration — present once `EnableVerifier()` has been run, even
+        before the guest reboots to apply it.
+
+        :return:    True if the Standard flags are configured; False
+                    otherwise, or if the check itself failed.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                r'verifier /querysettings | Select-String -Pattern "Flags:\s*0x001209bb" -Quiet'
+            )
+            if not result.success:
+                return False
+            return (result.stdout.strip() == 'True')
+        except Exception as error:
+            logs.error(f'Unexpected error checking verifier status: {error}')
             return False

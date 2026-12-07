@@ -385,7 +385,7 @@ def test_StopProcessById_ReturnsTrueOnSuccess(guestOps: GuestOpsContext) -> None
 
     assert (guestOps.guestOps.StopProcessById('1234') is True)
     guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
-        'Stop-Process -Id 1234 -Force -ErrorAction SilentlyContinue',
+        'Stop-Process -Id 1234 -Force -ErrorAction Stop',
     )
 
 
@@ -864,3 +864,38 @@ def test_EnableVerifier_ReturnsFalseOnUnexpectedException(
     guestOps.vm.ssh.RunShell.side_effect = RuntimeError('boom')
 
     assert (guestOps.guestOps.EnableVerifier() is False)
+
+
+def test_IsVerifierEnabled_ReturnsTrueWhenFlagsMatch(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('True\n', '', 0, True)
+
+    assert (guestOps.guestOps.IsVerifierEnabled() is True)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'verifier /querysettings | Select-String -Pattern "Flags:\\s*0x001209bb" -Quiet',
+    )
+
+
+def test_IsVerifierEnabled_ReturnsFalseWhenFlagsDoNotMatch(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('False\n', '', 0, True)
+
+    assert (guestOps.guestOps.IsVerifierEnabled() is False)
+
+
+def test_IsVerifierEnabled_ReturnsFalseWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.IsVerifierEnabled() is False)
+
+
+def test_IsVerifierEnabled_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.IsVerifierEnabled() is False)
