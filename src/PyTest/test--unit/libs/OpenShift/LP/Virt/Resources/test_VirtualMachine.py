@@ -217,6 +217,13 @@ def test_GetVMReadyStatus_ReturnsNoneWhenCommandFails() -> None:
     assert (MUT.getVMReadyStatus(oc, 'my-vm', 'my-ns') is None)
 
 
+def test_GetVMReadyStatus_ReturnsNoneWhenConditionMissing() -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.return_value = CmdRes('', '', 0, True)
+
+    assert (MUT.getVMReadyStatus(oc, 'my-vm', 'my-ns') is None)
+
+
 def test_WaitUntilRebooted_ReturnsTrueWhenFullCycleObserved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

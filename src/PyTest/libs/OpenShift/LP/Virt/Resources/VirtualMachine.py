@@ -161,6 +161,8 @@ def getVMReadyStatus(
     if not vmStatus.success:
        return None
     details = vmStatus.stdout.strip()
+    if not details:
+        return None
     rawStatus = json.loads(details).get('status')
     if rawStatus == 'True':
         return True
