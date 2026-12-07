@@ -80,12 +80,6 @@ spec:
         kubevirt.io/domain: {{ vmName | tojson }}
         kubevirt.io/vm: {{ vmName | tojson }}
     spec:
-      readinessProbe:
-        tcpSocket:
-          port: 5985
-        initialDelaySeconds: 20
-        periodSeconds: 5
-        failureThreshold: 1
       architecture: amd64
       domain:
         clock:
@@ -158,6 +152,12 @@ spec:
       {%- if vmNodeSelector %}
       nodeSelector: {{ vmNodeSelector | tojson }}
       {%- endif %}
+      readinessProbe:
+        failureThreshold: 1
+        initialDelaySeconds: 20
+        periodSeconds: 5
+        tcpSocket:
+          port: 5985
       {%- if vmTolerations %}
       tolerations: {{ vmTolerations | tojson }}
       {%- endif %}
