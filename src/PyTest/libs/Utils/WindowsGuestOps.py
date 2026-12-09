@@ -170,23 +170,6 @@ class WindowsGuestOps:
         logs.info(f'Task stopped and unregistered successfully {taskName}')
         return True
 
-    def StopProcess(self, procName: str) -> bool:
-        '''
-        Forcibly stop all running instances of a process by name.
-
-        :param procName:    Process name to stop (e.g. 'diskspd.exe').
-        :return:            True if the stop command succeeded; False on error.
-        '''
-        name = Path(procName).stem
-        result = self.vm.ssh.RunPowerShell(
-            f'Stop-Process -Name "{name}" -Force -ErrorAction SilentlyContinue; '
-        )
-        if not result.success:
-            logs.error(f'Failed to stop the process {procName}: {result.stderr}')
-            return False
-        logs.info(f'All {procName} processes stopped')
-        return True
-
     def IsProcRunning(self, procName: str) -> bool:
         '''
         Check if process is currently running.
@@ -484,7 +467,7 @@ class WindowsGuestOps:
         :return:    True if the Standard flags were applied; False on error.
         '''
         try:
-            result = self.vm.ssh.RunShell('verifier.exe /standard /all')
+            result = self.vm.ssh.RunShell('verifier /standard /all')
             if result.exitStat != 2:
                 return False
             logs.info('Driver verifier settings applied, reboot is required')

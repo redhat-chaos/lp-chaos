@@ -281,25 +281,6 @@ def test_StopAndUnregisterTask_ReturnsTrueWhenSuccessfullyDeleted(
     assert (taskExists.call_count == 2)
 
 
-def test_StopProcess_ReturnsTrueOnSuccessUsingStem(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
-
-    assert (guestOps.guestOps.StopProcess('diskspd.exe') is True)
-    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
-        'Stop-Process -Name "diskspd" -Force -ErrorAction SilentlyContinue; ',
-    )
-
-
-def test_StopProcess_ReturnsFalseWhenCommandFails(
-    guestOps: GuestOpsContext,
-) -> None:
-    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
-
-    assert (guestOps.guestOps.StopProcess('diskspd.exe') is False)
-
-
 def test_IsProcRunning_ReturnsTrueWhenProcessFoundUsingStem(
     guestOps: GuestOpsContext,
 ) -> None:
@@ -843,14 +824,32 @@ def test_Reboot_ReturnsFalseOnUnexpectedException(
     assert (guestOps.guestOps.Reboot() is False)
 
 
-def test_EnableVerifier_ReturnsTrueOnSuccess(guestOps: GuestOpsContext) -> None:
-    guestOps.vm.ssh.RunShell.return_value = CmdRes('', '', 0, True)
+def test_EnableVerifier_ReturnsTrueWhenExitCode2AndVerifierConfirmed(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guestOps.vm.ssh.RunShell.return_value = CmdRes('', '', 2, False)
+    monkeypatch.setattr(
+        guestOps.guestOps, 'IsVerifierEnabled', mock.Mock(return_value=True),
+    )
 
     assert (guestOps.guestOps.EnableVerifier() is True)
     guestOps.vm.ssh.RunShell.assert_called_once_with('verifier /standard /all')
 
 
-def test_EnableVerifier_ReturnsFalseWhenCommandFails(
+def test_EnableVerifier_ReturnsFalseWhenExitCode2ButVerifierNotConfirmed(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guestOps.vm.ssh.RunShell.return_value = CmdRes('', '', 2, False)
+    monkeypatch.setattr(
+        guestOps.guestOps, 'IsVerifierEnabled', mock.Mock(return_value=False),
+    )
+
+    assert (guestOps.guestOps.EnableVerifier() is False)
+
+
+def test_EnableVerifier_ReturnsFalseWhenExitCodeIsNot2(
     guestOps: GuestOpsContext,
 ) -> None:
     guestOps.vm.ssh.RunShell.return_value = CmdRes('', 'boom', 1, False)
