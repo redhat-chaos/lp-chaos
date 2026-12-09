@@ -476,18 +476,21 @@ class WindowsGuestOps:
         Enable Windows Driver Verifier with standard checks on all drivers.
 
         Runs `verifier /standard /all`; takes effect after the guest's
-        next reboot.
+        next reboot. `verifier.exe` is known to return a non-zero exit
+        status even when the settings are applied successfully, so success
+        is confirmed via `IsVerifierEnabled()` rather than the command's
+        exit status.
 
-        :return:    True if the command succeeded; False on error.
+        :return:    True if the Standard flags were applied; False on error.
         '''
         try:
-            result = self.vm.ssh.RunShell('verifier /standard /all')
-            if not result.success:
-                logs.error('Failed to enable verifier %s', {result.stderr})
+            result = self.vm.ssh.RunShell('verifier.exe /standard /all')
+            if result.exitStat != 2:
                 return False
-            return True
+            logs.info('Driver verifier settings applied, reboot is required')
+            return self.IsVerifierEnabled()
         except Exception as error:
-            logs.error(f'Unexpected error while enabling verifier in the guest: {error}')
+            logs.error(f'Unexpected error while enabling driver verifier in the guest: {error}')
             return False
 
     def IsVerifierEnabled(self) -> bool:
@@ -511,5 +514,5 @@ class WindowsGuestOps:
                 return False
             return (result.stdout.strip() == 'True')
         except Exception as error:
-            logs.error(f'Unexpected error checking verifier status: {error}')
+            logs.error(f'Unexpected error while checking driver verifier status: {error}')
             return False
