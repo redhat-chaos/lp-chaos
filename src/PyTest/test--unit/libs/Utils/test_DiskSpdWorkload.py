@@ -1,4 +1,3 @@
-import logging
 import os
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
@@ -29,6 +28,7 @@ def NewFxtCfg(**winStressOverrides: object) -> NamedDict:
             'diskspdExe': 'diskspd.exe',
             'diskspdArchive': 'DiskSpd.zip',
             'diskspdUrl': 'https://example.com/diskspd.zip',
+            'diskspdArchiveSHA256': 'deadbeef',
             'diskspdScript': 'diskspd--stress.ps1',
             'taskName': 'DiskSpd',
             'taskArgs': '-Threads 8',
@@ -174,6 +174,34 @@ def test__EnsureDiskSpdInstalled_ReturnsExistingExePathWithoutDownloading(
     assert (result == 'C:\\Tools\\stress-tool.exe')
     workload.vm.ssh.RunPowerShell.assert_called_once()
     workload.winVM.DownloadUtility.assert_not_called()
+    workload.winVM.ExtractArchive.assert_not_called()
+
+
+def test__EnsureDiskSpdInstalled_ReturnsNoneWhenArchiveSHA256NotConfigured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = NewWorkload(monkeypatch, fxtCfg=NewFxtCfg(diskspdArchiveSHA256=None))
+
+    assert (ctx.workload._EnsureDiskSpdInstalled(NewRunContext()) is None)
+    ctx.winVM.EnsurePath.assert_not_called()
+
+
+def test__EnsureDiskSpdInstalled_ReturnsNoneWhenArchiveHashVerificationFails(
+    workload: WorkloadContext,
+) -> None:
+    workload.winVM.EnsurePath.return_value = 'C:\\DiskSpd'
+    notFound = CmdRes('', '', 0, True)
+    workload.vm.ssh.RunPowerShell.return_value = notFound
+    workload.winVM.DownloadUtility.return_value = True
+    workload.winVM.VerifyFileHash.return_value = False
+
+    result = workload.workload._EnsureDiskSpdInstalled(NewRunContext())
+
+    assert (result is None)
+    workload.winVM.VerifyFileHash.assert_called_once_with(
+        str(PureWindowsPath('C:\\DiskSpd') / workload.cfg.diskspdArchive),
+        workload.cfg.diskspdArchiveSHA256,
+    )
     workload.winVM.ExtractArchive.assert_not_called()
 
 
@@ -434,6 +462,7 @@ def test__StartDiskSpd_ReturnsFalseWhenProcessNeverStarts(
     sleep = mock.Mock()
     monkeypatch.setattr(MUT.time, 'sleep', sleep)
     workload.winVM.FindProcessIdsByCommandLine.return_value = []
+    workload.winVM.GetTaskLastResult.return_value = None
 
     result = workload.workload._StartDiskSpd(
         NewRunContext(), Path('/local/diskspd--stress.ps1'),
@@ -442,6 +471,47 @@ def test__StartDiskSpd_ReturnsFalseWhenProcessNeverStarts(
     assert (result == (False, 'DiskSpd process did not start in guest'))
     assert (workload.winVM.FindProcessIdsByCommandLine.call_count == 5)
     assert (sleep.call_count == 5)
+    workload.winVM.GetTaskLastResult.assert_called_once_with(
+        NewRunContext().taskName,
+    )
+
+
+def test__StartDiskSpd_ReturnsTrueWhenTaskCompletesBeforeFirstPoll(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _MockDiskSpdStartedUpToVerification(workload, monkeypatch)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+    workload.winVM.FindProcessIdsByCommandLine.return_value = []
+    workload.winVM.GetTaskLastResult.return_value = 0
+    run = NewRunContext()
+
+    result = workload.workload._StartDiskSpd(
+        run, Path('/local/diskspd--stress.ps1'),
+    )
+
+    assert (result == (True, ''))
+    workload.winVM.GetTaskLastResult.assert_called_once_with(run.taskName)
+
+
+def test__StartDiskSpd_ReturnsFalseWhenTaskExitsWithErrorBeforeFirstPoll(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _MockDiskSpdStartedUpToVerification(workload, monkeypatch)
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+    workload.winVM.FindProcessIdsByCommandLine.return_value = []
+    workload.winVM.GetTaskLastResult.return_value = 1
+
+    result = workload.workload._StartDiskSpd(
+        NewRunContext(), Path('/local/diskspd--stress.ps1'),
+    )
+
+    assert (result == (
+        False, 'DiskSpd task exited with code 1 before a process was observed',
+    ))
 
 
 def test__StartDiskSpd_ReturnsFalseWhenMultipleProcessesFound(
@@ -458,7 +528,7 @@ def test__StartDiskSpd_ReturnsFalseWhenMultipleProcessesFound(
     )
 
     assert (result == (
-        False, 'Found 2 diskspd processes triggered, expected 1',
+        False, 'Found 2 diskspd processes triggered, more than 1',
     ))
     workload.winVM.FindProcessIdsByCommandLine.assert_called_once()
     sleep.assert_not_called()
@@ -482,42 +552,42 @@ def test__StartDiskSpd_RetriesUntilProcessFound(
     assert (sleep.call_count == 2)
 
 
-def test__StopDiskSpd_DelegatesToStopProcessByCommandLineUsingRunId(
+def test_StopDiskSpd_DelegatesToStopProcessByCommandLineUsingRunId(
     workload: WorkloadContext,
 ) -> None:
     workload.winVM.StopProcessByCommandLine.return_value = True
     run = NewRunContext()
 
-    assert (workload.workload._StopDiskSpd(run) is True)
+    assert (workload.workload.StopDiskSpd(run) is True)
     workload.winVM.StopProcessByCommandLine.assert_called_once_with(
         procName=workload.cfg.diskspdExe,
         commandLineContains=run.runId,
     )
 
 
-def test__StopDiskSpd_ReturnsFalseWhenStopFails(
+def test_StopDiskSpd_ReturnsFalseWhenStopFails(
     workload: WorkloadContext,
 ) -> None:
     workload.winVM.StopProcessByCommandLine.return_value = False
 
-    assert (workload.workload._StopDiskSpd(NewRunContext()) is False)
+    assert (workload.workload.StopDiskSpd(NewRunContext()) is False)
 
 
-def test__DeleteDiskSpdTask_DelegatesToWinVM(workload: WorkloadContext) -> None:
+def test_DeleteDiskSpdTask_DelegatesToWinVM(workload: WorkloadContext) -> None:
     workload.winVM.StopAndUnregisterTask.return_value = True
     run = NewRunContext()
 
-    assert (workload.workload._DeleteDiskSpdTask(run) is True)
+    assert (workload.workload.DeleteDiskSpdTask(run) is True)
     workload.winVM.StopAndUnregisterTask.assert_called_once_with(
         taskName=run.taskName,
     )
 
 
-def test__CleanupDiskSpd_DelegatesToWinVM(workload: WorkloadContext) -> None:
+def test_CleanupDiskSpd_DelegatesToWinVM(workload: WorkloadContext) -> None:
     workload.winVM.RemoveDirectory.return_value = True
     run = NewRunContext()
 
-    assert (workload.workload._CleanupDiskSpd(run) is True)
+    assert (workload.workload.CleanupDiskSpd(run) is True)
     workload.winVM.RemoveDirectory.assert_called_once_with(run.diskspdDir)
 
 
@@ -527,17 +597,9 @@ def test_RunDiskSpd_GeneratesUniqueRunContextPerCall(
 ) -> None:
     startDiskSpd = mock.Mock(return_value=(True, ''))
     monkeypatch.setattr(workload.workload, '_StartDiskSpd', startDiskSpd)
-    monkeypatch.setattr(workload.workload, '_StopDiskSpd', mock.Mock(return_value=True))
-    monkeypatch.setattr(workload.workload, '_DeleteDiskSpdTask', mock.Mock(return_value=True))
-    monkeypatch.setattr(workload.workload, '_CleanupDiskSpd', mock.Mock(return_value=True))
 
-    with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
-        pass
-    firstRun = startDiskSpd.call_args.args[0]
-
-    with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
-        pass
-    secondRun = startDiskSpd.call_args.args[0]
+    (_, firstRun) = workload.workload.RunDiskSpd(Path('/local/script.ps1'))
+    (_, secondRun) = workload.workload.RunDiskSpd(Path('/local/script.ps1'))
 
     assert isinstance(firstRun, MUT._RunContext)
     assert (firstRun.taskName.startswith(f'{workload.cfg.taskName}-'))
@@ -546,124 +608,45 @@ def test_RunDiskSpd_GeneratesUniqueRunContextPerCall(
     assert (firstRun != secondRun)
 
 
-def test_RunDiskSpd_YieldsSelfAndCleansUpOnSuccess(
+def test_RunDiskSpd_ReturnsTrueAndRunOnSuccess(
     workload: WorkloadContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scriptPath = Path('/local/diskspd--stress.ps1')
     startDiskSpd = mock.Mock(return_value=(True, ''))
-    stopDiskSpd = mock.Mock(return_value=True)
-    deleteTask = mock.Mock(return_value=True)
-    cleanupDiskSpd = mock.Mock(return_value=True)
     monkeypatch.setattr(workload.workload, '_StartDiskSpd', startDiskSpd)
-    monkeypatch.setattr(workload.workload, '_StopDiskSpd', stopDiskSpd)
-    monkeypatch.setattr(workload.workload, '_DeleteDiskSpdTask', deleteTask)
-    monkeypatch.setattr(workload.workload, '_CleanupDiskSpd', cleanupDiskSpd)
 
-    with workload.workload.RunDiskSpd(scriptPath) as yielded:
-        assert (yielded is workload.workload)
+    (success, run) = workload.workload.RunDiskSpd(scriptPath)
 
-    (run, calledScriptPath) = startDiskSpd.call_args.args
+    assert (success is True)
+    (calledRun, calledScriptPath) = startDiskSpd.call_args.args
+    assert (calledRun is run)
     assert (calledScriptPath == scriptPath)
-    stopDiskSpd.assert_called_once_with(run)
-    deleteTask.assert_called_once_with(run)
-    cleanupDiskSpd.assert_called_once_with(run)
 
 
-def test_RunDiskSpd_RaisesRuntimeErrorWhenStartFailsButStillCleansUp(
+def test_RunDiskSpd_ReturnsFalseAndRunWhenStartFails(
     workload: WorkloadContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         workload.workload, '_StartDiskSpd', mock.Mock(return_value=(False, 'boom')),
     )
-    stopDiskSpd = mock.Mock(return_value=True)
-    deleteTask = mock.Mock(return_value=True)
-    cleanupDiskSpd = mock.Mock(return_value=True)
-    monkeypatch.setattr(workload.workload, '_StopDiskSpd', stopDiskSpd)
-    monkeypatch.setattr(workload.workload, '_DeleteDiskSpdTask', deleteTask)
-    monkeypatch.setattr(workload.workload, '_CleanupDiskSpd', cleanupDiskSpd)
 
-    with pytest.raises(RuntimeError, match='Failed to trigger DiskSpd: boom'):
-        with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
-            pass
+    (success, run) = workload.workload.RunDiskSpd(Path('/local/script.ps1'))
 
-    stopDiskSpd.assert_called_once_with(mock.ANY)
-    deleteTask.assert_called_once_with(mock.ANY)
-    cleanupDiskSpd.assert_called_once_with(mock.ANY)
+    assert (success is False)
+    assert isinstance(run, MUT._RunContext)
 
 
-def test_RunDiskSpd_CleansUpAndPropagatesExceptionInsideWithBlock(
+def test_RunDiskSpd_ReturnsFalseAndRunOnUnexpectedException(
     workload: WorkloadContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        workload.workload, '_StartDiskSpd', mock.Mock(return_value=(True, '')),
+        workload.workload, '_StartDiskSpd', mock.Mock(side_effect=RuntimeError('boom')),
     )
-    stopDiskSpd = mock.Mock(return_value=True)
-    deleteTask = mock.Mock(return_value=True)
-    cleanupDiskSpd = mock.Mock(return_value=True)
-    monkeypatch.setattr(workload.workload, '_StopDiskSpd', stopDiskSpd)
-    monkeypatch.setattr(workload.workload, '_DeleteDiskSpdTask', deleteTask)
-    monkeypatch.setattr(workload.workload, '_CleanupDiskSpd', cleanupDiskSpd)
-    error = ValueError('inside with')
 
-    with pytest.raises(ValueError) as raised:
-        with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
-            raise error
+    (success, run) = workload.workload.RunDiskSpd(Path('/local/script.ps1'))
 
-    assert (raised.value is error)
-    stopDiskSpd.assert_called_once_with(mock.ANY)
-    deleteTask.assert_called_once_with(mock.ANY)
-    cleanupDiskSpd.assert_called_once_with(mock.ANY)
-
-
-def test_RunDiskSpd_LogsWarningWhenCleanupStepReturnsFalse(
-    workload: WorkloadContext,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    monkeypatch.setattr(
-        workload.workload, '_StartDiskSpd', mock.Mock(return_value=(True, '')),
-    )
-    monkeypatch.setattr(
-        workload.workload, '_StopDiskSpd', mock.Mock(return_value=False),
-    )
-    deleteTask = mock.Mock(return_value=True)
-    cleanupDiskSpd = mock.Mock(return_value=True)
-    monkeypatch.setattr(workload.workload, '_DeleteDiskSpdTask', deleteTask)
-    monkeypatch.setattr(workload.workload, '_CleanupDiskSpd', cleanupDiskSpd)
-
-    with caplog.at_level(logging.WARNING, logger=MUT.logs.name):
-        with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
-            pass
-
-    deleteTask.assert_called_once_with(mock.ANY)
-    cleanupDiskSpd.assert_called_once_with(mock.ANY)
-    assert any(('stop DiskSpd' in message) for message in caplog.messages)
-
-
-def test_RunDiskSpd_LogsExceptionWhenCleanupStepRaises(
-    workload: WorkloadContext,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    monkeypatch.setattr(
-        workload.workload, '_StartDiskSpd', mock.Mock(return_value=(True, '')),
-    )
-    monkeypatch.setattr(
-        workload.workload, '_StopDiskSpd',
-        mock.Mock(side_effect=RuntimeError('stop boom')),
-    )
-    deleteTask = mock.Mock(return_value=True)
-    cleanupDiskSpd = mock.Mock(return_value=True)
-    monkeypatch.setattr(workload.workload, '_DeleteDiskSpdTask', deleteTask)
-    monkeypatch.setattr(workload.workload, '_CleanupDiskSpd', cleanupDiskSpd)
-
-    with caplog.at_level(logging.ERROR, logger=MUT.logs.name):
-        with workload.workload.RunDiskSpd(Path('/local/script.ps1')):
-            pass
-
-    deleteTask.assert_called_once_with(mock.ANY)
-    cleanupDiskSpd.assert_called_once_with(mock.ANY)
-    assert any(('stop DiskSpd' in message) for message in caplog.messages)
+    assert (success is False)
+    assert isinstance(run, MUT._RunContext)

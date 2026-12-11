@@ -188,6 +188,49 @@ def test_ExtractArchive_ReturnsFalseOnUnexpectedException(
     assert (result is False)
 
 
+def test_VerifyFileHash_ReturnsTrueWhenHashMatches(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('ABCD1234\n', '', 0, True)
+
+    result = guestOps.guestOps.VerifyFileHash('C:\\DiskSpd\\DiskSpd.zip', 'abcd1234')
+
+    assert (result is True)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        '(Get-FileHash -Path "C:\\DiskSpd\\DiskSpd.zip" -Algorithm SHA256).Hash'
+    )
+
+
+def test_VerifyFileHash_ReturnsFalseWhenHashMismatches(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('DEADBEEF\n', '', 0, True)
+
+    result = guestOps.guestOps.VerifyFileHash('C:\\DiskSpd\\DiskSpd.zip', 'abcd1234')
+
+    assert (result is False)
+
+
+def test_VerifyFileHash_ReturnsFalseWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    result = guestOps.guestOps.VerifyFileHash('C:\\DiskSpd\\DiskSpd.zip', 'abcd1234')
+
+    assert (result is False)
+
+
+def test_VerifyFileHash_ReturnsFalseOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    result = guestOps.guestOps.VerifyFileHash('C:\\DiskSpd\\DiskSpd.zip', 'abcd1234')
+
+    assert (result is False)
+
+
 def test_RegisterAndStartTask_SendsExactCommandAndReturnsResult(
     guestOps: GuestOpsContext,
 ) -> None:
@@ -279,6 +322,52 @@ def test_StopAndUnregisterTask_ReturnsTrueWhenSuccessfullyDeleted(
 
     assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is True)
     assert (taskExists.call_count == 2)
+
+
+def test_GetTaskLastResult_ReturnsExitCodeOnSuccess(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('0\n', '', 0, True)
+
+    result = guestOps.guestOps.GetTaskLastResult('DiskSpd')
+
+    assert (result == 0)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        '(Get-ScheduledTaskInfo -TaskName "DiskSpd" '
+        '-ErrorAction Stop).LastTaskResult'
+    )
+
+
+def test_GetTaskLastResult_ReturnsNonZeroExitCode(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('267011\n', '', 0, True)
+
+    assert (guestOps.guestOps.GetTaskLastResult('DiskSpd') == 267011)
+
+
+def test_GetTaskLastResult_ReturnsNoneWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.GetTaskLastResult('DiskSpd') is None)
+
+
+def test_GetTaskLastResult_ReturnsNoneWhenOutputBlank(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.GetTaskLastResult('DiskSpd') is None)
+
+
+def test_GetTaskLastResult_ReturnsNoneOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.GetTaskLastResult('DiskSpd') is None)
 
 
 def test_IsProcRunning_ReturnsTrueWhenProcessFoundUsingStem(

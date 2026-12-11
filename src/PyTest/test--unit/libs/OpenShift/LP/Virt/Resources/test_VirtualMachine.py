@@ -244,6 +244,28 @@ def test_WaitUntilRebooted_ReturnsTrueWhenFullCycleObserved(
         assert (call == mock.call(oc=mock.sentinel.oc, vmName='my-vm', ns='my-ns'))
 
 
+def test_WaitUntilRebooted_ToleratesBlankConditionDuringPolling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oc = mock.Mock(name='oc')
+    oc.Run.side_effect = [
+        CmdRes('', '', 0, True),  # Ready condition not yet present.
+        CmdRes('{"status": "False"}\n', '', 0, True),
+        CmdRes('{"status": "True"}\n', '', 0, True),
+    ]
+    sleep = mock.Mock()
+    monkeypatch.setattr(MUT.time, 'sleep', sleep)
+
+    result = MUT.waitUntilRebooted(
+        oc=oc, vmName='my-vm', ns='my-ns',
+        attempts=10, pollIntervalSec=1,
+    )
+
+    assert (result is True)
+    assert (oc.Run.call_count == 3)
+    assert (sleep.call_args_list == [mock.call(1)] * 2)
+
+
 def test_WaitUntilRebooted_ReturnsFalseWhenNeverGoesReadyAgain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

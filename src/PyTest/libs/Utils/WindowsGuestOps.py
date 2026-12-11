@@ -108,6 +108,36 @@ class WindowsGuestOps:
             logs.error(f'Unexpected error during extraction: {error}')
             return False
 
+    def VerifyFileHash(self, filePath: str, expectedSHA256: str) -> bool:
+        '''
+        Verify a guest file's SHA-256 hash against a trusted expected value.
+
+        :param filePath:        Path to the file on the guest.
+        :param expectedSHA256:  Expected SHA-256 hash (case-insensitive hex).
+        :return:
+            True if the file's hash matches `expectedSHA256`; False
+            otherwise, or if the hash could not be computed.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                f'(Get-FileHash -Path "{filePath}" -Algorithm SHA256).Hash'
+            )
+            if not result.success:
+                logs.error(f'Failed to hash {filePath}: {result.stderr}')
+                return False
+            actual = result.stdout.strip().lower()
+            expected = expectedSHA256.strip().lower()
+            if actual != expected:
+                logs.error(
+                    f'Hash mismatch for {filePath}: expected {expected}, '
+                    f'got {actual}'
+                )
+                return False
+            return True
+        except Exception as error:
+            logs.error(f'Unexpected error hashing {filePath}: {error}')
+            return False
+
     def RegisterAndStartTask(self, taskName: str, scriptPath: str, args: str) -> CmdRes:
         '''
         Create and immediately start a scheduled task.
@@ -169,6 +199,35 @@ class WindowsGuestOps:
             return False
         logs.info(f'Task stopped and unregistered successfully {taskName}')
         return True
+
+    def GetTaskLastResult(self, taskName: str) -> int | None:
+        '''
+        Get a scheduled task's last recorded exit code.
+
+        A short-lived task action can finish between polls for a live
+        process; this reports its recorded outcome instead, so a
+        fast-completing run isn't mistaken for one that never started.
+
+        :param taskName:    Task name to check.
+        :return:
+            The task action's last exit code (`0` indicates success), or
+            `None` if the task has never run, doesn't exist, or the lookup
+            failed.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                f'(Get-ScheduledTaskInfo -TaskName "{taskName}" '
+                f'-ErrorAction Stop).LastTaskResult'
+            )
+            if not result.success:
+                return None
+            output = result.stdout.strip()
+            if not output:
+                return None
+            return int(output)
+        except Exception as error:
+            logs.error(f'Failed to get last task result for {taskName}: {error}')
+            return None
 
     def IsProcRunning(self, procName: str) -> bool:
         '''

@@ -7,11 +7,9 @@ built on top of `WindowsGuestOps`.
 '''
 import dataclasses
 import logging
-from contextlib import contextmanager
 from pathlib import Path
 from pathlib import PureWindowsPath
 import os
-from typing import Generator
 from uuid import uuid4
 import time
 
@@ -37,12 +35,14 @@ class DiskSpdWorkload:
     '''
     Manages the DiskSpd stress workload's install, run, and teardown on a VM.
 
-    `RunDiskSpd()` is the sole public entry point: it generates a fresh
-    unique task name, script name, and install/log directory for the run,
-    installs DiskSpd if missing, uploads its driver script, starts it as a
-    scheduled task, and guarantees cleanup (stop process, delete task,
-    remove install directory) on exit. Safe to call concurrently on the
-    same instance, since no per-run state is stored on `self`.
+    `RunDiskSpd()` generates a fresh unique task name, script name, and
+    install/log directory for the run, installs DiskSpd if missing, uploads
+    its driver script, and starts it as a scheduled task. It returns a
+    `(success, run)` tuple; the caller owns the run's lifetime and is
+    responsible for calling `StopDiskSpd()`, `DeleteDiskSpdTask()`, and
+    `CleanupDiskSpd()` (each takes the same `run`) to tear it down. Safe to
+    call concurrently on the same instance, since no per-run state is stored
+    on `self`.
     '''
 
     def __init__(
@@ -85,13 +85,24 @@ class DiskSpdWorkload:
         '''
         Download and extract DiskSpd, verifying successful installation.
 
+        The downloaded archive is verified against a trusted SHA-256 hash
+        (`diskspdArchiveSHA256` config) before extraction, so a corrupted or
+        tampered download is never extracted.
+
         :param run: Per-run identifiers from `RunDiskSpd()`.
-        :return:    True if DiskSpd is downloaded and exists; False otherwise.
+        :return:    Verified executable path; `None` on failure.
         '''
         diskspdDir = run.diskspdDir
         diskspdExe = self.cfg.diskspdExe
         diskspdArchive = self.cfg.diskspdArchive
         diskspdUrl = self.cfg.diskspdUrl
+        archiveSHA256 = self.cfg.get('diskspdArchiveSHA256')
+        if not archiveSHA256:
+            logs.error(
+                'DiskSpd install requires `diskspdArchiveSHA256` to be '
+                'configured for integrity verification.'
+            )
+            return None
         try:
             diskspdDir = self.winVM.EnsurePath(diskspdDir)
             if diskspdDir is None:
@@ -115,8 +126,13 @@ class DiskSpdWorkload:
                 logs.error('Failed to download DiskSpd')
                 return None
 
-            logs.info('Extracting DiskSpd...')
             archivePath = PureWindowsPath(diskspdDir) / diskspdArchive
+            logs.info('Verifying downloaded DiskSpd archive...')
+            if not self.winVM.VerifyFileHash(str(archivePath), archiveSHA256):
+                logs.error(f'Downloaded archive {archivePath} failed hash verification')
+                return None
+
+            logs.info('Extracting DiskSpd...')
             result = self.winVM.ExtractArchive(archivePath)
             if not result:
                 logs.error(f'Failed to extract DiskSpd')
@@ -202,13 +218,28 @@ class DiskSpdWorkload:
         if pids is None:
             return False, f"Unable to verify diskspd process in guest"
         if not pids:
+            # A short-lived run can finish before any poll above sees a
+            # live process; check the task's own exit status before
+            # concluding it never started.
+            exitCode = self.winVM.GetTaskLastResult(run.taskName)
+            if exitCode == 0:
+                logs.info(
+                    f'DiskSpd task {run.taskName} already completed (exit '
+                    '0) before a poll observed a live process.'
+                )
+                return True, ''
+            if exitCode is not None:
+                return False, (
+                    f'DiskSpd task exited with code {exitCode} before a '
+                    'process was observed'
+                )
             return False, 'DiskSpd process did not start in guest'
         if len(pids) > 1:
-            return False, f'Found {len(pids)} diskspd processes triggered, expected 1'
+            return False, f'Found {len(pids)} diskspd processes triggered, more than 1'
         logs.info(f'Found diskspd process triggered pid: {pids}')
         return True, ''
 
-    def _StopDiskSpd(self, run: _RunContext) -> bool:
+    def StopDiskSpd(self, run: _RunContext) -> bool:
         '''
         Stop this run's DiskSpd process, if any.
 
@@ -225,7 +256,7 @@ class DiskSpdWorkload:
             commandLineContains=run.runId,
         )
 
-    def _DeleteDiskSpdTask(self, run: _RunContext) -> bool:
+    def DeleteDiskSpdTask(self, run: _RunContext) -> bool:
         '''
         Delete the DiskSpd scheduled task if it exists.
 
@@ -233,7 +264,7 @@ class DiskSpdWorkload:
         '''
         return self.winVM.StopAndUnregisterTask(taskName=run.taskName)
 
-    def _CleanupDiskSpd(self, run: _RunContext) -> bool:
+    def CleanupDiskSpd(self, run: _RunContext) -> bool:
         '''
         Remove this run's DiskSpd install/log directory on the VM.
 
@@ -243,19 +274,23 @@ class DiskSpdWorkload:
         '''
         return self.winVM.RemoveDirectory(run.diskspdDir)
 
-    @contextmanager
-    def RunDiskSpd(self, localScriptPath: Path) -> Generator['DiskSpdWorkload', None, None]:
+    def RunDiskSpd(self, localScriptPath: Path) -> tuple[bool, _RunContext]:
         '''
-        Context manager for DiskSpd lifecycle.
+        Start the DiskSpd workload as a scheduled task.
 
         Generates a fresh run ID for this invocation's task name, script
-        name, and install/log directory, then triggers DiskSpd and cleans
-        up on exit. Each call is self-contained and safe to run concurrently
-        with other `RunDiskSpd()` calls on the same instance.
+        name, and install/log directory, then triggers DiskSpd. Each call is
+        self-contained and safe to run concurrently with other
+        `RunDiskSpd()` calls on the same instance. Does not clean up: the
+        caller must pass the returned `run` to `StopDiskSpd()`,
+        `DeleteDiskSpdTask()`, and `CleanupDiskSpd()` to tear it down,
+        whether or not this call succeeded.
 
         :param localScriptPath: Script path for the task.
-        :yield: Self for use in with block.
-        :raises RuntimeError: If DiskSpd trigger fails.
+        :return:
+            A `(success, run)` tuple: `success` is `True` if DiskSpd was
+            started; `run` is this invocation's `_RunContext`, needed by the
+            cleanup methods regardless of `success`.
         '''
         runId = uuid4().hex[:8]
         run = _RunContext(
@@ -267,19 +302,10 @@ class DiskSpdWorkload:
         try:
             success, errorMsg = self._StartDiskSpd(run, localScriptPath)
             if not success:
-                raise RuntimeError(f'Failed to trigger DiskSpd: {errorMsg}')
-
-            logs.info(f'DiskSpd running')
-            yield self
-
-        finally:
-            for operation, cleanup in (
-                ('delete DiskSpd task', lambda: self._DeleteDiskSpdTask(run)),
-                ('stop DiskSpd', lambda: self._StopDiskSpd(run)),
-                ('clean up DiskSpd directory', lambda: self._CleanupDiskSpd(run)),
-            ):
-                try:
-                    if not cleanup():
-                        logs.warning('DiskSpd cleanup could not %s', operation)
-                except Exception:
-                    logs.exception('DiskSpd cleanup failed to %s', operation)
+                logs.error(f'Failed to start disk stress: {errorMsg}')
+                return False, run
+            logs.info(f'Started disk stress(diskspd) in the guest')
+            return True, run
+        except Exception as error:
+            logs.error(f'Unexpected error while starting disk stress: {error}')
+            return False, run
