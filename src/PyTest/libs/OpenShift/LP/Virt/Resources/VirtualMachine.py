@@ -179,11 +179,15 @@ def waitUntilRebooted(
     pollIntervalSec: int = 20,
 ) -> bool:
     '''
-    Wait for a VM to go through a full not-ready/ready cycle after a reboot.
+    Wait for a VM to go through a full not-ready/ready cycle.
 
-    Polls the `Ready` condition, first waiting to see it go `False`
-    (confirming the reboot actually started), then waiting for it to go
-    `True` again (confirming the guest came back up).
+    Polls the `Ready` condition, first waiting to see it go `False`, then
+    waiting for it to go `True` again. This only proves the guest became
+    reachable again (availability) — a WinRM/connectivity interruption can
+    produce the same False->True cycle without an actual OS reboot. Callers
+    needing to confirm a real reboot occurred must additionally compare the
+    guest's boot timestamp (e.g. `WindowsGuestOps.GetBootTime()`) from
+    before and after this call.
 
     :param oc:               CLI client for the target OpenShift cluster.
     :param vmName:           VirtualMachine resource name.

@@ -164,37 +164,56 @@ class WindowsGuestOps:
             )
         return result
    
-    def TaskExists(self, taskName: str) -> bool:
+    def TaskExists(self, taskName: str) -> bool | None:
         '''
         Check if scheduled task exists.
 
         :param taskName:    Task name to check.
-        :return:            True if task exists; False otherwise.
+        :return:
+            True if the task exists; False if confirmed absent; None if
+            the lookup itself failed and existence could not be determined.
         '''
         result = self.vm.ssh.RunPowerShell(
             f'Get-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue'
         )
-        return result.success and bool(result.stdout.strip())
+        if not result.success:
+            return None
+        return bool(result.stdout.strip())
 
     def StopAndUnregisterTask(self, taskName: str) -> bool:
         '''
         Delete scheduled task if it exists.
 
+        A failed existence lookup (SSH/PowerShell error) is never treated
+        as "task absent": that would report success without ever stopping
+        or unregistering a task that may still be running.
+
         :param taskName:    Task name to delete.
-        :return:            True if deletion successful or task didn't exist; False on error.
+        :return:
+            True if deletion succeeded or the task was confirmed absent;
+            False on error, including when existence could not be
+            determined either before or after deletion.
         '''
-        if not self.TaskExists(taskName):
+        exists = self.TaskExists(taskName)
+        if exists is None:
+            logs.error(f'Unable to determine whether task exists: {taskName}')
+            return False
+        if not exists:
             logs.info(f'Task does not exist: {taskName}')
             return True
         logs.info(f'Stop and Unregister task: {taskName}')
         result = self.vm.ssh.RunPowerShell(
-            f'Stop-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue; '
+            f'Stop-ScheduledTask -TaskName "{taskName}" -ErrorAction Stop; '
             f'Unregister-ScheduledTask -TaskName "{taskName}" -Confirm:$false'
         )
         if not result.success:
             logs.error(f'Failed to unregister task {taskName}: {result.stderr}')
             return False
-        if self.TaskExists(taskName):
+        exists = self.TaskExists(taskName)
+        if exists is None:
+            logs.error(f'Unable to verify task was removed: {taskName}')
+            return False
+        if exists:
             logs.error(f'Task:{taskName} still exists after unregistering')
             return False
         logs.info(f'Task stopped and unregistered successfully {taskName}')
@@ -512,6 +531,33 @@ class WindowsGuestOps:
         except Exception as error:
             logs.error(f'Unexpected error while rebooting the guest: {error}')
             return False
+
+    def GetBootTime(self) -> str | None:
+        '''
+        Get the guest's current boot timestamp.
+
+        Used to confirm an actual reboot occurred (the timestamp changes),
+        as opposed to a transient connectivity interruption that merely
+        looks like one from the cluster's Ready condition.
+
+        :return:
+            An ISO-8601 boot timestamp string, or `None` on failure.
+        '''
+        try:
+            result = self.vm.ssh.RunPowerShell(
+                "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')"
+            )
+            if not result.success:
+                logs.error(f'Failed to get boot time: {result.stderr}')
+                return None
+            bootTime = result.stdout.strip()
+            if not bootTime:
+                logs.error('Failed to get boot time: empty response')
+                return None
+            return bootTime
+        except Exception as error:
+            logs.error(f'Unexpected error getting boot time: {error}')
+            return None
 
     def EnableVerifier(self) -> bool:
         '''

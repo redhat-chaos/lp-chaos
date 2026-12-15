@@ -1,4 +1,3 @@
-import os
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 from unittest import mock
@@ -50,23 +49,16 @@ def NewRunContext(**overrides: object) -> MUT._RunContext:
 def NewWorkload(
     monkeypatch: pytest.MonkeyPatch,
     fxtCfg: NamedDict | None = None,
+    vm: mock.Mock | None = None,
 ) -> WorkloadContext:
-    vm = mock.Mock(name='vm')
+    vm = vm if (vm is not None) else mock.Mock(name='vm')
     vm.ssh = mock.Mock(name='ssh')
-    vmClass = mock.Mock(return_value=vm)
     winVM = mock.Mock(name='winVM')
     winVMClass = mock.Mock(return_value=winVM)
-    monkeypatch.setattr(MUT, 'VM', vmClass)
     monkeypatch.setattr(MUT, 'WindowsGuestOps', winVMClass)
     fxtCfg = fxtCfg if (fxtCfg is not None) else NewFxtCfg()
 
-    workload = MUT.DiskSpdWorkload(
-        name='vm-test',
-        ns='stress-ns',
-        oc=mock.Mock(name='oc'),
-        virtCtl=mock.Mock(name='virtCtl'),
-        fxtCfg=fxtCfg,
-    )
+    workload = MUT.DiskSpdWorkload(vm=vm, fxtCfg=fxtCfg)
     return WorkloadContext(workload, vm, winVM, workload.cfg)
 
 
@@ -75,79 +67,17 @@ def Workload(monkeypatch: pytest.MonkeyPatch) -> WorkloadContext:
     return NewWorkload(monkeypatch)
 
 
-def test_Init_UsesSSHKeyFromFxtCfgWhenProvided(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fxtCfg = NamedDict(
-        fxtInf=NamedDict(gstCfg=NamedDict(usrCrd=NamedDict(
-            sshUsr='qa-usr',
-            sshKey=NamedDict(prv='~/custom-key.pem', pub='~/custom-key.pub'),
-        ))),
-        testPars=NamedDict(WinStress=NamedDict()),
-    )
-
-    ctx = NewWorkload(monkeypatch, fxtCfg=fxtCfg)
-
-    expectedKey = os.path.expanduser('~/custom-key.pem')
-    assert (MUT.VM.call_args.kwargs['sshKey'] == expectedKey)
-    assert (MUT.VM.call_args.kwargs['sshUsr'] == 'qa-usr')
-    assert (ctx.vm is MUT.VM.return_value)
-
-
-def test_Init_DefaultSSHKeyUsesHomeDirectoryWhenSshKeyMissing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fxtCfg = NamedDict(
-        fxtInf=NamedDict(gstCfg=NamedDict(usrCrd=NamedDict(sshUsr='qa-usr'))),
-        testPars=NamedDict(WinStress=NamedDict()),
-    )
-
-    NewWorkload(monkeypatch, fxtCfg=fxtCfg)
-
-    expectedKey = str(Path.home() / '.ssh' / 'openshift-qe.pem')
-    assert (MUT.VM.call_args.kwargs['sshKey'] == expectedKey)
-    assert (MUT.VM.call_args.kwargs['sshUsr'] == 'qa-usr')
-
-
-def test_Init_DefaultSSHKeyUsesHomeDirectoryWhenUsrCrdMissing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fxtCfg = NamedDict(
-        fxtInf=NamedDict(gstCfg=NamedDict()),
-        testPars=NamedDict(WinStress=NamedDict()),
-    )
-
-    NewWorkload(monkeypatch, fxtCfg=fxtCfg)
-
-    expectedKey = str(Path.home() / '.ssh' / 'openshift-qe.pem')
-    assert (MUT.VM.call_args.kwargs['sshKey'] == expectedKey)
-    assert ('sshUsr' not in MUT.VM.call_args.kwargs)
-
-
-def test_Init_PassesInjectedOCAndVirtCtlAndNsStraightToVM(
+def test_Init_ReusesSuppliedVMInstanceWithoutRebuildingIt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     vm = mock.Mock(name='vm')
-    vmClass = mock.Mock(return_value=vm)
-    monkeypatch.setattr(MUT, 'VM', vmClass)
-    monkeypatch.setattr(MUT, 'WindowsGuestOps', mock.Mock())
-    oc = mock.Mock(name='oc')
-    virtCtl = mock.Mock(name='virtCtl')
 
-    MUT.DiskSpdWorkload(
-        name='vm-test',
-        ns='custom-ns',
-        oc=oc,
-        virtCtl=virtCtl,
-        fxtCfg=NewFxtCfg(),
-    )
+    ctx = NewWorkload(monkeypatch, vm=vm)
 
-    assert (vmClass.call_args.kwargs['ns'] == 'custom-ns')
-    assert (vmClass.call_args.kwargs['oc'] is oc)
-    assert (vmClass.call_args.kwargs['virtCtl'] is virtCtl)
+    assert (ctx.workload.vm is vm)
 
 
-def test_Init_BuildsWindowsGuestOpsWithConstructedVMAndMergesTestPars(
+def test_Init_BuildsWindowsGuestOpsWithSuppliedVMAndMergesTestPars(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fxtCfg = NewFxtCfg(taskName='CustomTask')
@@ -155,10 +85,92 @@ def test_Init_BuildsWindowsGuestOpsWithConstructedVMAndMergesTestPars(
     ctx = NewWorkload(monkeypatch, fxtCfg=fxtCfg)
 
     MUT.WindowsGuestOps.assert_called_once_with(ctx.vm)
-    assert (ctx.workload.vm is ctx.vm)
     assert (ctx.workload.winVM is MUT.WindowsGuestOps.return_value)
     assert (ctx.workload.cfg == fxtCfg.testPars.WinStress)
     assert (ctx.workload.cfg.taskName == 'CustomTask')
+
+
+def test_RebootAndVerify_ReturnsTrueWhenBootTimeChanges(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waitUntilRebooted = mock.Mock(return_value=True)
+    monkeypatch.setattr(MUT.VirtualMachine, 'waitUntilRebooted', waitUntilRebooted)
+    workload.winVM.GetBootTime.side_effect = ['2026-01-01T00:00:00', '2026-01-01T01:00:00']
+    workload.winVM.Reboot.return_value = True
+
+    assert (workload.workload.RebootAndVerify() is True)
+    workload.winVM.Reboot.assert_called_once()
+    waitUntilRebooted.assert_called_once_with(
+        oc=workload.vm.cli.oc,
+        vmName=workload.vm.name,
+        ns=workload.vm.namespace,
+        attempts=20,
+        pollIntervalSec=20,
+    )
+
+
+def test_RebootAndVerify_ReturnsFalseWhenInitialBootTimeUnavailable(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waitUntilRebooted = mock.Mock()
+    monkeypatch.setattr(MUT.VirtualMachine, 'waitUntilRebooted', waitUntilRebooted)
+    workload.winVM.GetBootTime.return_value = None
+
+    assert (workload.workload.RebootAndVerify() is False)
+    workload.winVM.Reboot.assert_not_called()
+    waitUntilRebooted.assert_not_called()
+
+
+def test_RebootAndVerify_ReturnsFalseWhenRebootCommandFails(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waitUntilRebooted = mock.Mock()
+    monkeypatch.setattr(MUT.VirtualMachine, 'waitUntilRebooted', waitUntilRebooted)
+    workload.winVM.GetBootTime.return_value = '2026-01-01T00:00:00'
+    workload.winVM.Reboot.return_value = False
+
+    assert (workload.workload.RebootAndVerify() is False)
+    waitUntilRebooted.assert_not_called()
+
+
+def test_RebootAndVerify_ReturnsFalseWhenGuestNeverBecomesReadyAgain(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waitUntilRebooted = mock.Mock(return_value=False)
+    monkeypatch.setattr(MUT.VirtualMachine, 'waitUntilRebooted', waitUntilRebooted)
+    workload.winVM.GetBootTime.return_value = '2026-01-01T00:00:00'
+    workload.winVM.Reboot.return_value = True
+
+    assert (workload.workload.RebootAndVerify() is False)
+    assert (workload.winVM.GetBootTime.call_count == 1)
+
+
+def test_RebootAndVerify_ReturnsFalseWhenFinalBootTimeUnavailable(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waitUntilRebooted = mock.Mock(return_value=True)
+    monkeypatch.setattr(MUT.VirtualMachine, 'waitUntilRebooted', waitUntilRebooted)
+    workload.winVM.GetBootTime.side_effect = ['2026-01-01T00:00:00', None]
+    workload.winVM.Reboot.return_value = True
+
+    assert (workload.workload.RebootAndVerify() is False)
+
+
+def test_RebootAndVerify_ReturnsFalseWhenBootTimeUnchanged(
+    workload: WorkloadContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waitUntilRebooted = mock.Mock(return_value=True)
+    monkeypatch.setattr(MUT.VirtualMachine, 'waitUntilRebooted', waitUntilRebooted)
+    workload.winVM.GetBootTime.side_effect = ['2026-01-01T00:00:00', '2026-01-01T00:00:00']
+    workload.winVM.Reboot.return_value = True
+
+    assert (workload.workload.RebootAndVerify() is False)
 
 
 def test__EnsureDiskSpdInstalled_ReturnsExistingExePathWithoutDownloading(

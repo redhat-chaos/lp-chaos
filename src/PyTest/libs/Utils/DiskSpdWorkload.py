@@ -9,13 +9,11 @@ import dataclasses
 import logging
 from pathlib import Path
 from pathlib import PureWindowsPath
-import os
 from uuid import uuid4
 import time
 
 from libs.OpenShift.LP.Virt.VM.VM import VM
-from libs.OpenShift.OCP.CLI.OC import OCcli
-from libs.OpenShift.LP.Virt.CLI.VirtCtl import VirtCtlCLI
+from libs.OpenShift.LP.Virt.Resources import VirtualMachine
 from libs.CustomTypes import NamedDict
 from libs.Utils.WindowsGuestOps import WindowsGuestOps
 
@@ -47,39 +45,76 @@ class DiskSpdWorkload:
 
     def __init__(
         self,
-        name: str,
-        ns: str,
-        oc: OCcli,
-        virtCtl: VirtCtlCLI,
+        vm: VM,
         fxtCfg: NamedDict,
     ) -> None:
         '''
-        :param name:        VM name identifier.
-        :param ns:          Kubernetes namespace.
-        :param oc:          OCcli instance.
-        :param virtCtl:     VirtCtlCLI instance.
-        :param fxtCfg:      Fixture configuration. SSH key is read from
-                            `fxtCfg.fxtInf.gstCfg.usrCrd.sshKey.prv`, falling
-                            back to `~/.ssh/openshift-qe.pem` if not set.
+        :param vm:
+            Existing `VM` wrapper (e.g. `fxtVM.vmList[0]`), reused as-is.
+            Building a new `VM`/SSH key here instead would risk a mismatch:
+            if the guest's SSH key was auto-generated (no key configured),
+            that generated key lives only on this `VM` instance, not in
+            `fxtCfg` — re-deriving a key from `fxtCfg` would silently pick
+            an unrelated (and guest-untrusted) key.
+        :param fxtCfg:
+            Fixture configuration. DiskSpd settings are read from
+            `fxtCfg.testPars.WinStress`.
         '''
-        usrCrd = fxtCfg.fxtInf.gstCfg.get('usrCrd') or NamedDict()
-        sshKeyPath = usrCrd.get('sshKey', {}).get('prv')
-        if sshKeyPath is None:
-            sshKeyPath = str(Path.home() / '.ssh' / 'openshift-qe.pem')
-        else:
-            sshKeyPath = os.path.expanduser(sshKeyPath)
-
-        self.vm = VM(
-            name=name,
-            ns=ns,
-            oc=oc,
-            virtCtl=virtCtl,
-            **(usrCrd + {'sshKey': sshKeyPath}),
-        )
+        self.vm = vm
         self.winVM = WindowsGuestOps(self.vm)
         self.cfg = NamedDict(
             **(fxtCfg.testPars.get('WinStress', {}) or {})
         )
+
+    def RebootAndVerify(
+        self, attempts: int = 20, pollIntervalSec: int = 20,
+    ) -> bool:
+        '''
+        Reboot the guest and confirm an actual OS reboot occurred.
+
+        A Ready-condition False->True cycle alone doesn't prove the guest
+        rebooted: a WinRM/connectivity interruption can produce the same
+        cycle. This additionally compares the guest's boot timestamp from
+        before and after, so the cluster's Ready condition is used only to
+        know when the guest is reachable again, not as proof of a reboot.
+
+        :param attempts:         Maximum number of Ready-condition polls.
+        :param pollIntervalSec:  Seconds to wait between polls.
+
+        :return:
+            True if the guest became ready again and its boot timestamp
+            changed; False if the reboot command failed, the guest never
+            became ready again, the post-reboot boot time couldn't be
+            read, or the boot timestamp is unchanged (no real reboot).
+        '''
+        bootBefore = self.winVM.GetBootTime()
+        if bootBefore is None:
+            logs.error('Unable to read boot time before reboot')
+            return False
+        if not self.winVM.Reboot():
+            logs.error('Reboot command failed')
+            return False
+        if not VirtualMachine.waitUntilRebooted(
+            oc=self.vm.cli.oc,
+            vmName=self.vm.name,
+            ns=self.vm.namespace,
+            attempts=attempts,
+            pollIntervalSec=pollIntervalSec,
+        ):
+            logs.error('Guest did not become ready again after reboot')
+            return False
+        bootAfter = self.winVM.GetBootTime()
+        if bootAfter is None:
+            logs.error('Unable to read boot time after reboot')
+            return False
+        if bootAfter == bootBefore:
+            logs.error(
+                'Guest became ready again but boot time is unchanged '
+                f'({bootAfter}); no actual reboot occurred'
+            )
+            return False
+        logs.info(f'Guest rebooted: {bootBefore} -> {bootAfter}')
+        return True
 
     def _EnsureDiskSpdInstalled(self, run: _RunContext) -> str | None:
         '''

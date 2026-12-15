@@ -264,12 +264,12 @@ def test_RegisterAndStartTask_SendsExactCommandAndReturnsResult(
 @pytest.mark.parametrize('cmdRes,expected', [
     (CmdRes('DiskSpd\n', '', 0, True), True),
     (CmdRes('', '', 0, True), False),
-    (CmdRes('', 'boom', 1, False), False),
+    (CmdRes('', 'boom', 1, False), None),
 ])
 def test_TaskExists_ReflectsCommandOutcome(
     guestOps: GuestOpsContext,
     cmdRes: CmdRes,
-    expected: bool,
+    expected: bool | None,
 ) -> None:
     guestOps.vm.ssh.RunPowerShell.return_value = cmdRes
 
@@ -288,6 +288,18 @@ def test_StopAndUnregisterTask_ReturnsTrueWhenTaskDoesNotExist(
     guestOps.vm.ssh.RunPowerShell.assert_not_called()
 
 
+def test_StopAndUnregisterTask_ReturnsFalseWhenInitialLookupFails(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taskExists = mock.Mock(return_value=None)
+    monkeypatch.setattr(guestOps.guestOps, 'TaskExists', taskExists)
+
+    assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is False)
+    taskExists.assert_called_once_with('DiskSpd')
+    guestOps.vm.ssh.RunPowerShell.assert_not_called()
+
+
 def test_StopAndUnregisterTask_ReturnsFalseWhenDeleteCommandFails(
     guestOps: GuestOpsContext,
     monkeypatch: pytest.MonkeyPatch,
@@ -298,6 +310,22 @@ def test_StopAndUnregisterTask_ReturnsFalseWhenDeleteCommandFails(
 
     assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is False)
     taskExists.assert_called_once_with('DiskSpd')
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'Stop-ScheduledTask -TaskName "DiskSpd" -ErrorAction Stop; '
+        'Unregister-ScheduledTask -TaskName "DiskSpd" -Confirm:$false'
+    )
+
+
+def test_StopAndUnregisterTask_ReturnsFalseWhenVerificationLookupFails(
+    guestOps: GuestOpsContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taskExists = mock.Mock(side_effect=[True, None])
+    monkeypatch.setattr(guestOps.guestOps, 'TaskExists', taskExists)
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.StopAndUnregisterTask('DiskSpd') is False)
+    assert (taskExists.call_count == 2)
 
 
 def test_StopAndUnregisterTask_ReturnsFalseWhenTaskStillExistsAfterDeletion(
@@ -911,6 +939,43 @@ def test_Reboot_ReturnsFalseOnUnexpectedException(
     guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
 
     assert (guestOps.guestOps.Reboot() is False)
+
+
+def test_GetBootTime_ReturnsTimestampOnSuccess(guestOps: GuestOpsContext) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes(
+        '2026-12-11T08:00:00.0000000+00:00\n', '', 0, True,
+    )
+
+    result = guestOps.guestOps.GetBootTime()
+
+    assert (result == '2026-12-11T08:00:00.0000000+00:00')
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')"
+    )
+
+
+def test_GetBootTime_ReturnsNoneWhenCommandFails(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', 'boom', 1, False)
+
+    assert (guestOps.guestOps.GetBootTime() is None)
+
+
+def test_GetBootTime_ReturnsNoneWhenOutputBlank(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.return_value = CmdRes('', '', 0, True)
+
+    assert (guestOps.guestOps.GetBootTime() is None)
+
+
+def test_GetBootTime_ReturnsNoneOnUnexpectedException(
+    guestOps: GuestOpsContext,
+) -> None:
+    guestOps.vm.ssh.RunPowerShell.side_effect = RuntimeError('boom')
+
+    assert (guestOps.guestOps.GetBootTime() is None)
 
 
 def test_EnableVerifier_ReturnsTrueWhenExitCode2AndVerifierConfirmed(
