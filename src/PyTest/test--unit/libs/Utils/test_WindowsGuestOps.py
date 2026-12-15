@@ -262,8 +262,8 @@ def test_RegisterAndStartTask_SendsExactCommandAndReturnsResult(
 
 
 @pytest.mark.parametrize('cmdRes,expected', [
-    (CmdRes('DiskSpd\n', '', 0, True), True),
-    (CmdRes('', '', 0, True), False),
+    (CmdRes('True\n', '', 0, True), True),
+    (CmdRes('False\n', '', 0, True), False),
     (CmdRes('', 'boom', 1, False), None),
 ])
 def test_TaskExists_ReflectsCommandOutcome(
@@ -274,6 +274,16 @@ def test_TaskExists_ReflectsCommandOutcome(
     guestOps.vm.ssh.RunPowerShell.return_value = cmdRes
 
     assert (guestOps.guestOps.TaskExists('DiskSpd') is expected)
+    guestOps.vm.ssh.RunPowerShell.assert_called_once_with(
+        'try { '
+        '  $exists = [bool](Get-ScheduledTask -ErrorAction Stop | '
+        '    Where-Object { $_.TaskName -eq "DiskSpd" }); '
+        '  Write-Output $exists; '
+        '} catch { '
+        '  Write-Error "Task lookup failed: $_"; '
+        '  exit 1; '
+        '}'
+    )
 
 
 def test_StopAndUnregisterTask_ReturnsTrueWhenTaskDoesNotExist(

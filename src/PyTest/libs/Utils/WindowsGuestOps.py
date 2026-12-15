@@ -168,17 +168,31 @@ class WindowsGuestOps:
         '''
         Check if scheduled task exists.
 
+        Lists all tasks and filters client-side, rather than filtering via
+        `-TaskName` (which raises a non-terminating "not found" error that
+        `-ErrorAction` would otherwise conflate with a real scheduler
+        failure). "Not found" is a normal, successful outcome of this
+        query (explicit `True`/`False` output); only a genuine lookup
+        failure (e.g. the Task Scheduler service unreachable) is an error.
+
         :param taskName:    Task name to check.
         :return:
             True if the task exists; False if confirmed absent; None if
             the lookup itself failed and existence could not be determined.
         '''
         result = self.vm.ssh.RunPowerShell(
-            f'Get-ScheduledTask -TaskName "{taskName}" -ErrorAction SilentlyContinue'
+            f'try {{ '
+            f'  $exists = [bool](Get-ScheduledTask -ErrorAction Stop | '
+            f'    Where-Object {{ $_.TaskName -eq "{taskName}" }}); '
+            f'  Write-Output $exists; '
+            f'}} catch {{ '
+            f'  Write-Error "Task lookup failed: $_"; '
+            f'  exit 1; '
+            f'}}'
         )
         if not result.success:
             return None
-        return bool(result.stdout.strip())
+        return (result.stdout.strip().lower() == 'true')
 
     def StopAndUnregisterTask(self, taskName: str) -> bool:
         '''
