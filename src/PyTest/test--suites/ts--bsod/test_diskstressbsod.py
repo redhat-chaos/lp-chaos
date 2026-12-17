@@ -163,12 +163,12 @@ class TestDiskStressBSOD():
         toolsPod = ceph._FindToolsPod(60)
         result = oc.Run(
             'exec', toolsPod, '--', 'sh', '-c', rbdExec,
-            n='openshift-storage', spPars={'timeout': rbdBenchSafetyNetTO},
+            n=fxtODF.ns, spPars={'timeout': rbdBenchSafetyNetTO},
         )
         if not result.success:
             rbdLog = oc.Run(
                 'exec', toolsPod, '--', 'sh', '-c', f'cat /tmp/rbd-bench-{context.runId}.log',
-                n='openshift-storage', spPars={'timeout': 60},
+                n=fxtODF.ns, spPars={'timeout': 60},
             )
             if rbdLog.success:
                 logDetail = f'log: {rbdLog.stdout.strip()}'
