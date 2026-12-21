@@ -22,7 +22,7 @@ class TestDiskStressBSOD():
     @pytest.mark.bsod
     @pytest.mark.diskstressbsod
     @pytest.mark.parametrize(
-        'fxtVM,',
+        'fxtVM',
         [({
             'ns': 'vm-diskstress',
             'fxtInf': NamedDict(
@@ -53,7 +53,7 @@ class TestDiskStressBSOD():
                                         'IENG_PYTEST____VM____FXT_CFG__'
                                         'GSTCFG_IMGSRC_CDI_CREDINFO_VAULTINFO_ACCKEYSECRET'
                                     ),
-                                    str(Path.home() / 'secretMount' / 'secretFileFoAccKeySecret'),
+                                    str(Path.home() / 'secretMount' / 'secretFileForAccKeySecret'),
                                 ),
                                 },
                         ),
@@ -96,7 +96,6 @@ class TestDiskStressBSOD():
         fxtcfg = fxtVM.fxtCfg
         oc = testVM.cli.oc
         ns = fxtcfg.ns
-        time.sleep(120)
         ws = DiskSpdWorkload(vm=testVM, fxtCfg=fxtcfg)
         logs.info('Check VM readiness after creation')
         for i in range(7):
@@ -145,7 +144,7 @@ class TestDiskStressBSOD():
         check, context = ws.RunDiskSpd(localScriptPath)
         assert check, 'Not able start disk stress in the guest'
         #wait for disk stress 
-        time.sleep(60)
+        time.sleep(300)
         dv = VirtualMachine.getDV(oc=oc, vmName=testVM.name, ns=ns)
         pvc = VirtualMachine.getPVC(oc=oc, dvName=dv, ns=ns)
         pvPoolImage = VirtualMachine.getPVPoolImage(oc=oc, pvcName=pvc, ns=ns)
