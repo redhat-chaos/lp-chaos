@@ -1,19 +1,34 @@
 #!/bin/bash
 # Install Krkn and KrknHub for the `fxtKrkn` Fixture.
 #
-# Download the public `main` branch archives (no authentication) and extract
-#   them into the Fixture install paths. Relative paths are resolved from this
-#   script directory.
+# Download the source archive of each tree (default: the public `main` branch
+#   archive, no authentication), extract it into its Fixture install path,
+#   then install its `requirements.txt`, if any, with `pip`.
+# Relative paths are resolved from this script directory.
+#
+# Each tree is handled on its own. Modes `-1` and `0` reuse an existing
+#   install dir. whatever source it was installed from (it is neither
+#   recorded nor checked). See `docs/guide--Krkn.md` (Prerequisites) to
+#   restore the trusted sources of both trees.
 #
 # Arg.:
 #   mode    Policy if existing installation exist.
 #           Supported values:
 #             -1:   Skip it (default).
 #              0:   Keep the existing installation and re-install its
-#                   dependencies.
-#              1:   Force a clean install.
+#                   dependencies (`requirements.txt` of the kept tree).
+#              1:   Force a clean install: remove the existing installation,
+#                   then install it and its dependencies again.
 #
 # Env. Var.:
+#   IENG_PYTEST____FXT__KRKN__SETUP__GIT_URL_NS__KRKN
+#   IENG_PYTEST____FXT__KRKN__SETUP__GIT_URL_NS__KRKNHUB
+#       Krkn / KrknHub source: GitHub URL of the repository owner (default:
+#       `https://github.com/krkn-chaos`).
+#   IENG_PYTEST____FXT__KRKN__SETUP__GIT_REF__KRKN
+#   IENG_PYTEST____FXT__KRKN__SETUP__GIT_REF__KRKNHUB
+#       Krkn / KrknHub source: branch, tag or full 40 char. commit SHA
+#       (default: `main`).
 #   IENG_PYTEST____FXT__KRKN____DEF_FXT_CFG__ROOTPATH_KRKN
 #       Krkn install path (default: `vendor/krkn`).
 #   IENG_PYTEST____FXT__KRKN____DEF_FXT_CFG__ROOTPATH_KRKNHUB
@@ -28,11 +43,22 @@ set -euxo pipefail; shopt -s inherit_errexit
 
 typeset -i mode="${1:--1}"; (($#)) && shift
 
-typeset e= instPath= srcURL='https://github.com/krkn-chaos'
+typeset gitURLns= gitRepo= gitRef=
+typeset srcURL= instPath= pfxTree=
 typeset -i doInst=0
-typeset -A instRootArr=(
-    [krkn]="${IENG_PYTEST____FXT__KRKN____DEF_FXT_CFG__ROOTPATH_KRKN:-${_scrPath}/vendor/krkn}"
-    [krkn-hub]="${IENG_PYTEST____FXT__KRKN____DEF_FXT_CFG__ROOTPATH_KRKNHUB:-${_scrPath}/vendor/krknHub}"
+typeset -a eArr=()
+typeset -A instInfoArr=(
+#   [<gitRepo>]='(<gitURLns> <gitRef> <instPath>)'
+    [krkn]='(
+        "${IENG_PYTEST____FXT__KRKN__SETUP__GIT_URL_NS__KRKN:-https://github.com/krkn-chaos}"
+        "${IENG_PYTEST____FXT__KRKN__SETUP__GIT_REF__KRKN:-main}"
+        "${IENG_PYTEST____FXT__KRKN____DEF_FXT_CFG__ROOTPATH_KRKN:-${_scrPath}/vendor/krkn}"
+    )'
+    [krkn-hub]='(
+        "${IENG_PYTEST____FXT__KRKN__SETUP__GIT_URL_NS__KRKNHUB:-https://github.com/krkn-chaos}"
+        "${IENG_PYTEST____FXT__KRKN__SETUP__GIT_REF__KRKNHUB:-main}"
+        "${IENG_PYTEST____FXT__KRKN____DEF_FXT_CFG__ROOTPATH_KRKNHUB:-${_scrPath}/vendor/krknHub}"
+    )'
 )
 
 case ${mode} in (-1|0|1);; (*)false;; esac
@@ -45,8 +71,19 @@ command -v envsubst 1> /dev/null || {
     exit 1
 }
 
-for e in "${!instRootArr[@]}"; do
-    instPath="${instRootArr[${e}]%/}"
+for gitRepo in "${!instInfoArr[@]}"; do
+    eval "eArr=${instInfoArr[${gitRepo}]}"
+    gitURLns="${eArr[0]}"; gitRef="${eArr[1]}"; instPath="${eArr[2]%/}"
+    # Git allows `#` in a ref, but a URL fragment starts with it and is not
+    #   sent, so percent-encode it in the URL only (no other character).
+    srcURL="${gitURLns}/${gitRepo}/archive/${gitRef//\#/%23}.tar.gz"
+    # GitHub prefixes each archive member with `<gitRepo>-<gitRef>` (with `/`
+    #   replaced by `-` and strip leaving `v` in vX[.Y[.Z]]).
+    # A caveat with using commit SHA as `gitRef`, a full 40 char. SHA MUST be
+    #   used. GitHub always expand to full SHA in the `pfxTree` part.
+    pfxTree="${gitRef//\//-}"
+    [[ "$pfxTree" == v[0-9]* ]] && pfxTree="${pfxTree#v}"
+    pfxTree="${gitRepo}-${pfxTree}"
     doInst=1
     [ "${instPath::1}" = / ] || instPath="${_scrPath}/${instPath}"
     { [ -e "${instPath}" ] && [ -d "${instPath}" ]; } && {
@@ -64,8 +101,7 @@ for e in "${!instRootArr[@]}"; do
         trap 'rm -rf -- "${tmpDir}"' EXIT
         tmpDir="$(mktemp -d -- "${instPath}.tmp.XXXXXX")"
         {
-
-            curl -fsSL "${srcURL}/${e}/archive/refs/heads/main.tar.gz" |
+            curl -fsSL "${srcURL}" |
             tar -xzf - --strip-components=1 -C "${tmpDir}/"
         }
         mv -T -- "${tmpDir}" "${instPath}"

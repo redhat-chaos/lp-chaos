@@ -9,6 +9,7 @@
       - [`guide--Krkn.md`](docs/guide--Krkn.md#prerequisites)
       - [`guide--BenchmarkRunner.md`](docs/guide--BenchmarkRunner.md#prerequisites)
       - [`guide--ODF.md`](docs/guide--ODF.md#prerequisites)
+      - [`guide--BSODdet.md`](docs/guide--BSODdet.md#prerequisites)
 
 
 ## Setup
@@ -25,13 +26,23 @@ Production Install:
 Development Install:
   - Developing this PyTest Test Suite Framework itself.
 
+`setup.sh` does not install the BSOD Detector of `fxtBSODdet`, and starting PyTest does not fetch or start it: loading the Fixtures, collecting tests and
+setting up `fxtBSODdet` run no detector code. Its installer, `setup--fxt--BSODdet.sh.0`, is disabled (`setup.sh` runs only the `setup--fxt--*.sh`
+installers). It targets the `apps/bsod-detector` sub-tree of the [RedHatQE/OpenShift-LP-QE--Tools](https://github.com/RedHatQE/OpenShift-LP-QE--Tools)
+`main` branch, which does not have it yet: [pull request #24](https://github.com/RedHatQE/OpenShift-LP-QE--Tools/pull/24), which adds it, is still open.
+Until the installer is enabled, place the contents of an `apps/bsod-detector` tree directly in `fxtInf.rootPath.bsodDet` yourself (its watcher is then at
+`src/scripts/host/bsod-watcher.sh` there). Only a test's call runs that installed detector: `Watch()` runs its watcher, and `WatchByRunner()` runs its
+passive pipeline runner only when its explicit opt-in, `IENG_PYTEST____FXT__BSODDET____RUNNER_WATCH_TARGET`, is exactly the `<ns>/<vmName>` of the call
+and its other checks pass, including a compatible installed runner. Use either only on a disposable VM of an authorized, disposable CUT; the fixture cannot
+check that. See the guide's [Prerequisites](docs/guide--BSODdet.md#prerequisites) and [Opt-in Runner Watch](docs/guide--BSODdet.md#opt-in-runner-watch).
+
 
 ## Configure and Write a Test
 
 Use indirect parametrization and `NamedDict` for schema sections. Keep payloads plain dictionaries: `cliCfg.ocCfg`, `cliCfg.vcCfg`, `fxtInf.vmCfg.ctxData`,
-`fxtInf.brCfg.brEnv`, `fxtInf.krknCfg.krknEnv`, and `fxtInf.gstCfg.imgSrc.CDI.credInfo.vaultInfo`. Common settings are `ns` (default: `default`), `kCfg`,
-`cliCfg.ocCfg`, `cliCfg.vcCfg`, and `testPars`. Dictionary sections merge; matching lists append. Existing value types must match unless either value is
-`None`. See each fixture guide for options and prerequisites.
+`fxtInf.brCfg.brEnv`, `fxtInf.krknCfg.krknEnv`, `fxtInf.bsodDetCfg.bsodDetEnv`, and `fxtInf.gstCfg.imgSrc.CDI.credInfo.vaultInfo`. Common settings are
+`ns` (default: `default`), `kCfg`, `cliCfg.ocCfg`, `cliCfg.vcCfg`, and `testPars`. Dictionary sections merge; matching lists append. Existing value types
+must match unless either value is `None`. See each fixture guide for options and prerequisites.
 
 ```python
 import pytest
@@ -67,6 +78,7 @@ Configure image and credentials first. See [direct VMs and custom templates](doc
       - [`guide--Krkn.md`](docs/guide--Krkn.md#best-practices)
       - [`guide--BenchmarkRunner.md`](docs/guide--BenchmarkRunner.md#best-practices)
       - [`guide--ODF.md`](docs/guide--ODF.md#best-practices)
+      - [`guide--BSODdet.md`](docs/guide--BSODdet.md#best-practices)
 
 
 ## NamedDict Merge API Reference
@@ -169,7 +181,8 @@ the `FooBar` signature unchanged.
 
 ## Test Locations
 
-Use `test--unit/` for isolated Python-module tests, `test--contract/` for offline template contracts, and `test--suites/` for live CUT scenarios.
+Use `test--unit/` for isolated Python-module tests, `test--contract/` for offline contracts of real templates, setup scripts and fixture evidence handling,
+and `test--suites/` for live CUT scenarios.
 
 Tests MUST be invoked via `python -m pytest ...`. Direct invocation via `pytest ...` MUST NOT be used. See
 [LibInVenv module documentation](libs/Utils/LibInVenv.py) for details.
@@ -179,7 +192,9 @@ Run the commands below from `src/PyTest/` using the existing test environment.
 
 ### Unit Tests
 
-Each unit test MUST test only its corresponding module. All external calls MUST be mocked, including built-ins such as `open()`.
+Each unit test MUST test only its corresponding module. All external dependencies, including external calls, MUST be mocked to preserve unit isolation. Mock a
+Python built-in only when needed for isolation, e.g. mock `open()` to avoid writing a real file. Use an appropriate PyTest fixture when it maintains isolation,
+e.g. `caplog` to assert real Python logging (`logging` is standard library, not itself a built-in).
 
 Normally leave standard binding or decorator machinery, such as `functools.partial`, real. When the target it wraps or binds is external to the unit being
 tested, whether another function in the same file or an imported one, mock it at the module lookup before the binding is made, then assert the delegation and
@@ -191,10 +206,27 @@ python -m pytest -c pytest--unit.ini test--unit/
 ```
 
 
-### Offline Template Contract Tests
+### Offline Contract Tests
 
 The VM-template contracts are in [`test--contract/test_YAML_confTemplate.py`](test--contract/test_YAML_confTemplate.py). They read the template under
 `conf/VM/` and use real Jinja rendering and YAML parsing, rather than mocking those collaborators as isolated unit tests do.
+
+The `fxtBSODdet` layout contracts are in [`test--contract/test_BSODdet_layout.py`](test--contract/test_BSODdet_layout.py). They run the BSOD Detector
+installer on a synthetic archive served by an inert local `curl` stand-in, with no network, and need `bash`, GNU `tar`, `gzip` and GNU coreutils. The `mv`
+and `rm` stand-ins fail or interrupt selected calls to check that the existing install is kept.
+
+The `fxtBSODdet` evidence contracts are in [`test--contract/test_BSODdet_evidence.py`](test--contract/test_BSODdet_evidence.py). They run the real
+fixture and `Watch()` with real `NamedDict` merges, `CmdExec` and summary parsing, and replace only the process boundary (`subprocess.run`, as `CmdExec`
+looks it up) with an inert stand-in that writes fabricated evidence under `tmp_path`. The process start functions of `subprocess` and `os` fail the test,
+and no watcher, network, CUT or VM is used.
+
+The `fxtBSODdet` runner contracts are in [`test--contract/test_BSODdet_runner.py`](test--contract/test_BSODdet_runner.py). They run the opt-in
+`WatchByRunner()` the same way, on a synthetic install whose runner holds an inert excerpt of the passive runner (never run), check its refusals, and drive
+the gate of the live runner test with stand-ins. Their installed-runner check runs only when a detector is installed at the default install path.
+
+The `fxtKrkn` setup contracts are in [`test--contract/test_Krkn_setup.py`](test--contract/test_Krkn_setup.py). They run `setup--fxt--Krkn.sh` on a
+synthetic archive served by an inert local `curl` stand-in, with inert `pip` and `envsubst` stand-ins and no network, and need `bash`, GNU `tar`, `gzip`
+and GNU coreutils. They check the archive URL and the reuse of existing trees, and run no Krkn code.
 
 Use `pytest--contract.ini` to select them explicitly.
 ```bash
@@ -222,6 +254,9 @@ Markers in the `ts--ODF/`:
 Markers in `ts--bsod/`:
   - `bsod` / `diskstressbsod`: The [DiskSpd BSOD stress example](test--suites/ts--bsod/test_diskstressbsod.py) drives a Windows guest VM through DiskSpd I/O
     stress and a reboot cycle, alongside a concurrent Ceph `rbd bench` workload, to check for guest crashes (BSOD).
+  - `bsod__runner`: The [opt-in runner watch](test--suites/ts--bsod/test_BSODdetRunner.py) watches one authorized disposable VM passively through the BSOD
+    Detector pipeline runner, which also changes the VM crash policy. It runs only when `-m bsod__runner` is the whole mark expression, the VM is named
+    twice and the evidence directory is given; see [the guide](docs/guide--BSODdet.md#opt-in-runner-watch).
 
 Inspect live-suite selection without executing fixture setup:
 ```bash
@@ -232,14 +267,23 @@ python -m pytest -c pytest.ini test--suites/ -m krkn --collect-only
 python -m pytest -c pytest.ini test--suites/ -m odf --collect-only
 python -m pytest -c pytest.ini test--suites/ -m odf__mds --collect-only
 python -m pytest -c pytest.ini test--suites/ -m bsod --collect-only
+python -m pytest -c pytest.ini test--suites/ -m bsod__runner --collect-only
 ```
 
 Only remove `--collect-only` on an authorized, disposable CUT after reviewing the selected tests' creation, disruption, guest-access, and cleanup requirements.
 
+For `fxtBSODdet`, the collect-only commands above only list the selected tests, and the [offline contract tests](#offline-contract-tests) run the disabled
+installer on a synthetic archive and check the `WatchByRunner()` refusals, the gate of the `bsod__runner` live test and the handling of synthetic evidence,
+all with stand-ins (see the guide's [Offline Test Flow](docs/guide--BSODdet.md#offline-test-flow)): none of them runs a detector process or captures
+anything. A real capture through `Watch()` or `WatchByRunner()` has not been verified on a live VM yet. Both inject nothing, yet a started watch can change
+the CUT and the VM without any crash: the preflight runs first, and `WatchByRunner()` also changes the VM crash policy (see the guide's
+[Results, Side Effects and Artifacts](docs/guide--BSODdet.md#results-side-effects-and-artifacts)). They capture evidence only after a naturally occurring
+crash, or suspected crash, during the watch, e.g. under the test's own workload: nothing in the fixture causes one.
+
 
 #### Choose a Fixture
 
-Use these Fixtures to provision VMs, communicate with their guests, and inject chaos into a Cluster Under Test (CUT).
+Use these Fixtures to provision VMs, communicate with their guests, inject chaos into a Cluster Under Test (CUT), and detect guest crashes.
 
 | Fixture       | Purpose                                                                                       | Lifetime      |
 |---------------|-----------------------------------------------------------------------------------------------|---------------|
@@ -247,6 +291,7 @@ Use these Fixtures to provision VMs, communicate with their guests, and inject c
 | `fxtVMbyBR`   | Deploy VM workloads at scale through benchmark-runner's separate worker process.              | Per module    |
 | `fxtKrkn`     | Inject chaos into the CUT by running a Krkn Hub scenario.                                     | Per test      |
 | `fxtODF`      | Access back-end storage via ODF.                                                              | Per test      |
+| `fxtBSODdet`  | Detect a suspected Windows BSOD on a VM and collect its evidence (diagnostic only).           | Per test      |
 
 Both VM Fixtures return `vmList` and `vmCreate(...)` for additional batches. Setup waits for provisioning and, by default, VM startup/Ready; it is not a
 fire-and-forget background API. `vm.ssh` connects lazily when first used and supports guest commands, PowerShell, and file transfer. Ready does not prove guest
